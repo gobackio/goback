@@ -1,4 +1,4 @@
-h1:nbds5OTkdUzWIRbGE5dz90rCnYk1shjTRuMX9RQOogo=
+h1:zAsWF0UiKLbgYtipOqTu/YuJkHeVL8VELJGfzIOrPAA=
 20260917165510_init.sql h1:Dfo5KowJpGfRBkr13Xr50I9FNy++0NL8gtBF0N0/VOU=
 20260918005541_index_symlinks.sql h1:p5OBYASbF7RV5Zvkn5JZYPO3Q9J6IXJhqrZSk7nPEQI=
 20260918073723_damaged_paths.sql h1:l99pijYyRT1Gt9v6/Yfq3iWln/6qmb3NyU7VQ891aPU=
@@ -39,3 +39,4 @@ h1:nbds5OTkdUzWIRbGE5dz90rCnYk1shjTRuMX9RQOogo=
 20261027133411_session_markers.sql h1:k4N8zxL7cg3X9wZr29ZpZuz98JSeUAwUXMS82JfolQo=
 20261123131550_archive_keys.sql h1:PxsVGh4D3n3yqFqCrofqlsBI7LwryeO1uJs8ZHjY9UM=
 20261201125339_open_paths.sql h1:DjMV1XpAvsC5fUdQtVFH+OAfgll0BVz1VTwx0Veqgd0=
+20261201141201_commit_and_validity_indexes.sql h1:w5caizFYPF5RoB2I/WWy+7nldAYzH31MOy6r0IzMMF0=

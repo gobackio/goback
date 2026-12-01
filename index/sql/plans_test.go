@@ -47,3 +47,22 @@ func TestTheVersionsOfFileObjectsAreFoundThroughAnIndex(t *testing.T) {
 
 	require.Contains(t, plan(t, x, "SELECT * FROM files WHERE ref IN (?, ?)", []byte("a"), []byte("b")), "USING INDEX files_by_ref")
 }
+
+func TestCommitsByTombstoneAreFoundThroughAnIndex(t *testing.T) {
+	x := openMemory(t, newMemStore())
+	at := time.Date(2026, 9, 16, 8, 0, 0, 0, time.UTC)
+
+	require.Contains(t, plan(t, x, "SELECT * FROM commits WHERE set_id = ? AND tombstoned_at IS NULL AND retire_at IS NULL AND deleted_at IS NULL AND received_at >= ?", 1, at),
+		"USING INDEX commits_untombstoned")
+	require.Contains(t, plan(t, x, "SELECT * FROM commits WHERE set_id = ? AND tombstoned_at >= ?", 1, at), "USING INDEX commits_tombstoned")
+}
+
+func TestTheRowsOfAGapAreFoundThroughAnIndex(t *testing.T) {
+	x := openMemory(t, newMemStore())
+	after, before := time.Date(2026, 9, 16, 8, 0, 0, 0, time.UTC), time.Date(2026, 9, 17, 8, 0, 0, 0, time.UTC)
+
+	for table, index := range map[string]string{"files": "files_by_valid_until", "trees": "trees_by_valid_until"} {
+		query := "SELECT * FROM " + table + " WHERE set_id = ? AND valid_from > ? AND valid_until > ? AND valid_until <= ?"
+		require.Contains(t, plan(t, x, query, 1, after, after, before), "USING INDEX "+index, table)
+	}
+}

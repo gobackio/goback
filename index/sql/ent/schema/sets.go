@@ -127,6 +127,8 @@ func (CommitRow) Indexes() []ent.Index {
 	return []ent.Index{
 		index.Fields("ref").Unique(),
 		index.Fields("set_id", "received_at"),
+		index.Fields("set_id", "received_at").Annotations(entsql.IndexWhere("tombstoned_at IS NULL")).StorageKey("commits_untombstoned"),
+		index.Fields("set_id", "tombstoned_at").Annotations(entsql.IndexWhere("tombstoned_at IS NOT NULL")).StorageKey("commits_tombstoned"),
 		index.Fields("set_id").Annotations(entsql.IndexWhere("presence IS NOT NULL")).StorageKey("commits_presence"),
 		index.Fields("expires_at").Annotations(entsql.IndexWhere("tombstoned_at IS NULL AND expires_at IS NOT NULL")).StorageKey("commits_expiring"),
 	}
@@ -190,6 +192,7 @@ func (File) Indexes() []ent.Index {
 		index.Fields("ref").Annotations(entsql.IndexWhere("ref IS NOT NULL")).StorageKey("files_by_ref"),
 		// what a directory held at any time
 		index.Fields("set_id", "dir", "valid_until").StorageKey("files_by_dir"),
+		index.Fields("set_id", "valid_until", "valid_from").StorageKey("files_by_valid_until"),
 	}
 }
 
@@ -229,6 +232,7 @@ func (Tree) Indexes() []ent.Index {
 		index.Fields("set_id", "dir").Annotations(entsql.IndexWhere("valid_until IS NULL")).StorageKey("trees_open"),
 		index.Fields("set_id", "path").Annotations(entsql.IndexWhere("valid_until IS NULL")).StorageKey("trees_open_paths"),
 		index.Fields("set_id", "dir", "valid_until").StorageKey("trees_by_dir"),
+		index.Fields("set_id", "valid_until", "valid_from").StorageKey("trees_by_valid_until"),
 	}
 }
 

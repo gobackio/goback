@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -1489,46 +1490,57 @@ type gap struct {
 // between the live commits right before and after one of them, which a few
 // such gaps find without looking any commit up for every row.
 func (x *Index) dropRowsAround(ctx context.Context, setID int64, tombstoned [][]byte) error {
-	targets := make(map[string]bool, len(tombstoned))
-	for _, ref := range tombstoned {
-		targets[string(ref)] = true
-	}
-
 	return x.tx(ctx, func(tx *ent.Tx) error {
 		if _, err := x.lockSet(ctx, tx, setID); err != nil {
 			return err
 		}
 
-		commits, err := tx.CommitRow.Query().Where(commitrow.SetID(setID)).
+		live, err := tx.CommitRow.Query().Where(commitrow.SetID(setID), commitrow.TombstonedAtIsNil()).
 			Order(ent.Asc(commitrow.FieldReceivedAt), ent.Asc(commitrow.FieldID)).
-			Select(commitrow.FieldRef, commitrow.FieldReceivedAt, commitrow.FieldTombstonedAt).All(ctx)
+			Select(commitrow.FieldReceivedAt).All(ctx)
 		if err != nil {
 			return err
 		}
 
-		var gaps []gap
-		var after *time.Time
-		holds := false
+		var dead []*ent.CommitRow
 
-		for _, c := range commits {
-			if c.TombstonedAt != nil {
-				holds = holds || targets[string(c.Ref)]
-				continue
-			}
+		err = inBatches(tombstoned, func(batch [][]byte) error {
+			rows, err := tx.CommitRow.Query().Where(commitrow.SetID(setID), commitrow.RefIn(batch...), commitrow.TombstonedAtNotNil()).
+				Select(commitrow.FieldReceivedAt).All(ctx)
+			dead = append(dead, rows...)
 
-			if holds {
-				gaps = append(gaps, gap{after: after, before: &c.ReceivedAt})
-			}
-
-			after, holds = &c.ReceivedAt, false
+			return err
+		})
+		if err != nil {
+			return err
 		}
 
-		if holds {
-			gaps = append(gaps, gap{after: after})
+		held := map[int]bool{}
+
+		for _, d := range dead {
+			i, _ := slices.BinarySearchFunc(live, d, func(l, d *ent.CommitRow) int {
+				return cmp.Or(l.ReceivedAt.Compare(d.ReceivedAt), cmp.Compare(l.ID, d.ID))
+			})
+			held[i] = true
 		}
 
-		if len(gaps) == 0 {
+		if len(held) == 0 {
 			return nil
+		}
+
+		gaps := make([]gap, 0, len(held))
+
+		for _, i := range slices.Sorted(maps.Keys(held)) {
+			var g gap
+			if i > 0 {
+				g.after = &live[i-1].ReceivedAt
+			}
+
+			if i < len(live) {
+				g.before = &live[i].ReceivedAt
+			}
+
+			gaps = append(gaps, g)
 		}
 
 		if len(gaps) > gapLimit {
@@ -1541,8 +1553,13 @@ func (x *Index) dropRowsAround(ctx context.Context, setID int64, tombstoned [][]
 		for _, g := range gaps {
 			inFile, inTree := []predicate.File{file.SetID(setID)}, []predicate.Tree{tree.SetID(setID)}
 
-			if g.after != nil {
-				inFile, inTree = append(inFile, file.ValidFromGT(*g.after)), append(inTree, tree.ValidFromGT(*g.after))
+			switch {
+			case g.after != nil && g.before != nil:
+				inFile = append(inFile, file.ValidFromGT(*g.after), file.ValidUntilGT(*g.after))
+				inTree = append(inTree, tree.ValidFromGT(*g.after), tree.ValidUntilGT(*g.after))
+			case g.after != nil:
+				inFile = append(inFile, file.ValidFromGT(*g.after), file.Or(file.ValidUntilIsNil(), file.ValidUntilGT(*g.after)))
+				inTree = append(inTree, tree.ValidFromGT(*g.after), tree.Or(tree.ValidUntilIsNil(), tree.ValidUntilGT(*g.after)))
 			}
 
 			if g.before != nil {

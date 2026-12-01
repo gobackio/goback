@@ -1816,13 +1816,25 @@ func liveCommit() predicate.CommitRow {
 // their validity columns alike, so it serves both.
 func heldByCommit(filter func(t *entsql.SelectTable) *entsql.Predicate) func(s *entsql.Selector) {
 	return func(s *entsql.Selector) {
-		c := entsql.Table(commitrow.Table)
-		s.Where(entsql.Exists(entsql.Select().From(c).Where(entsql.And(
-			entsql.ColumnsEQ(c.C(commitrow.FieldSetID), s.C(file.FieldSetID)),
-			filter(c),
-			entsql.ColumnsGTE(c.C(commitrow.FieldReceivedAt), s.C(file.FieldValidFrom)),
-			entsql.Or(entsql.IsNull(s.C(file.FieldValidUntil)), entsql.ColumnsLT(c.C(commitrow.FieldReceivedAt), s.C(file.FieldValidUntil))),
-		))))
+		held := func(closed bool) *entsql.Predicate {
+			c := entsql.Table(commitrow.Table)
+			in := []*entsql.Predicate{
+				entsql.ColumnsEQ(c.C(commitrow.FieldSetID), s.C(file.FieldSetID)),
+				filter(c),
+				entsql.ColumnsGTE(c.C(commitrow.FieldReceivedAt), s.C(file.FieldValidFrom)),
+			}
+
+			if closed {
+				in = append(in, entsql.ColumnsLT(c.C(commitrow.FieldReceivedAt), s.C(file.FieldValidUntil)))
+			}
+
+			return entsql.Exists(entsql.Select().From(c).Where(entsql.And(in...)))
+		}
+
+		s.Where(entsql.Or(
+			entsql.And(entsql.IsNull(s.C(file.FieldValidUntil)), held(false)),
+			entsql.And(entsql.NotNull(s.C(file.FieldValidUntil)), held(true)),
+		))
 	}
 }
 

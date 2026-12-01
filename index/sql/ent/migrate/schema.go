@@ -94,6 +94,22 @@ var (
 				Columns: []*schema.Column{CommitsColumns[23], CommitsColumns[3]},
 			},
 			{
+				Name:    "commits_untombstoned",
+				Unique:  false,
+				Columns: []*schema.Column{CommitsColumns[23], CommitsColumns[3]},
+				Annotation: &entsql.IndexAnnotation{
+					Where: "tombstoned_at IS NULL",
+				},
+			},
+			{
+				Name:    "commits_tombstoned",
+				Unique:  false,
+				Columns: []*schema.Column{CommitsColumns[23], CommitsColumns[19]},
+				Annotation: &entsql.IndexAnnotation{
+					Where: "tombstoned_at IS NOT NULL",
+				},
+			},
+			{
 				Name:    "commits_presence",
 				Unique:  false,
 				Columns: []*schema.Column{CommitsColumns[23]},
@@ -247,6 +263,11 @@ var (
 				Name:    "files_by_dir",
 				Unique:  false,
 				Columns: []*schema.Column{FilesColumns[14], FilesColumns[2], FilesColumns[4]},
+			},
+			{
+				Name:    "files_by_valid_until",
+				Unique:  false,
+				Columns: []*schema.Column{FilesColumns[14], FilesColumns[4], FilesColumns[3]},
 			},
 		},
 	}
@@ -558,6 +579,11 @@ var (
 				Name:    "trees_by_dir",
 				Unique:  false,
 				Columns: []*schema.Column{TreesColumns[6], TreesColumns[2], TreesColumns[4]},
+			},
+			{
+				Name:    "trees_by_valid_until",
+				Unique:  false,
+				Columns: []*schema.Column{TreesColumns[6], TreesColumns[4], TreesColumns[3]},
 			},
 		},
 	}

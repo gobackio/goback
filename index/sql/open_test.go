@@ -292,7 +292,7 @@ func TestPostgres(t *testing.T) {
 		"DamageClearedUpToTheGrant":        TestACommitClearsOnlyTheDamageFoundBeforeTheGrantOfItsSet,
 		"RetiringLikeItsNeighbours":        TestRetiringACommitLikeItsNeighboursReadsNoTree,
 		"RetiringKeepsWhatOthersShare":     TestRetiringACommitKeepsWhatACommitFurtherAwayShares,
-		"RetiringDropsRowsBetween":         TestRetiringCommitsBetweenOthersDropsEveryRowOnlyTheyHeld,
+		"RetiringDropsRowsOnlyTheyHeld":    TestRetiringCommitsDropsEveryRowOnlyTheyHeld,
 		"ReportRecordsExpectations":        TestAReportRecordsWhatTheAgentExpectsOfEachSet,
 		"ReportKeepsSince":                 TestAReportAgainKeepsSinceWhenItsAgentFirstReportedTheSet,
 		"ReportDropsUnlistedSets":          TestAReportDropsTheSetsItsAgentNoLongerLists,

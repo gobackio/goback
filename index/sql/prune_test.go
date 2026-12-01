@@ -2,6 +2,7 @@ package sql
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -72,49 +73,57 @@ func TestRetiringACommitKeepsWhatACommitFurtherAwayShares(t *testing.T) {
 	require.False(t, f.references(f.ctx, retired.Ref()))
 }
 
-func TestRetiringCommitsBetweenOthersDropsEveryRowOnlyTheyHeld(t *testing.T) {
-	f := newFixture(t)
+func TestRetiringCommitsDropsEveryRowOnlyTheyHeld(t *testing.T) {
+	for name, retired := range map[string][]int{
+		"between": {1, 3, 4, 7},
+		"oldest":  {0, 1},
+		"newest":  {7, 8},
+		"ends":    {0, 4, 8},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
 
-	var commits []*proto.Ref
-	for i := range 9 {
-		commits = append(commits, f.commit("world", f.tree(
-			f.dir("stable", f.file("s.txt", "same")),
-			f.dir("changing", f.file("c.txt", fmt.Sprint(i/2))),
-			f.file(fmt.Sprintf("only-%d.txt", i), "x"),
-		), false))
-		f.advance(time.Hour)
-	}
+			var commits []*proto.Ref
+			for i := range 9 {
+				commits = append(commits, f.commit("world", f.tree(
+					f.dir("stable", f.file("s.txt", "same")),
+					f.dir("changing", f.file("c.txt", fmt.Sprint(i/2))),
+					f.file(fmt.Sprintf("only-%d.txt", i), "x"),
+				), false))
+				f.advance(time.Hour)
+			}
 
-	for _, i := range []int{1, 3, 4, 7} {
-		require.NoError(t, f.x.DeleteCommit(f.ctx, commits[i]))
-	}
+			for _, i := range retired {
+				require.NoError(t, f.x.DeleteCommit(f.ctx, commits[i]))
+			}
 
-	require.Equal(t, 4, f.retire(15))
+			require.Equal(t, len(retired), f.retire(15))
 
-	files, err := f.x.client.File.Query().Where(file.SetID(f.setID("world"))).Count(f.ctx)
-	require.NoError(t, err)
-	trees, err := f.x.client.Tree.Query().Where(tree.SetID(f.setID("world"))).Count(f.ctx)
-	require.NoError(t, err)
+			files, err := f.x.client.File.Query().Where(file.SetID(f.setID("world"))).Count(f.ctx)
+			require.NoError(t, err)
+			trees, err := f.x.client.Tree.Query().Where(tree.SetID(f.setID("world"))).Count(f.ctx)
+			require.NoError(t, err)
 
-	require.NoError(t, f.x.dropDeadRows(f.ctx, f.setID("world")))
+			require.NoError(t, f.x.dropDeadRows(f.ctx, f.setID("world")))
 
-	after, err := f.x.client.File.Query().Where(file.SetID(f.setID("world"))).Count(f.ctx)
-	require.NoError(t, err)
-	require.Equal(t, files, after, "no files row is left that no live commit holds")
+			after, err := f.x.client.File.Query().Where(file.SetID(f.setID("world"))).Count(f.ctx)
+			require.NoError(t, err)
+			require.Equal(t, files, after, "no files row is left that no live commit holds")
 
-	after, err = f.x.client.Tree.Query().Where(tree.SetID(f.setID("world"))).Count(f.ctx)
-	require.NoError(t, err)
-	require.Equal(t, trees, after, "no trees row is left that no live commit holds")
+			after, err = f.x.client.Tree.Query().Where(tree.SetID(f.setID("world"))).Count(f.ctx)
+			require.NoError(t, err)
+			require.Equal(t, trees, after, "no trees row is left that no live commit holds")
 
-	for _, i := range []int{0, 2, 5, 6, 8} {
-		versions, err := f.x.FileInfo(f.ctx, "world", fmt.Sprintf("only-%d.txt", i), f.clock, 10)
-		require.NoError(t, err)
-		require.Len(t, versions, 1, "commit %d keeps its file", i)
-	}
+			for i := range commits {
+				versions, err := f.x.FileInfo(f.ctx, "world", fmt.Sprintf("only-%d.txt", i), f.clock, 10)
+				require.NoError(t, err)
 
-	for _, i := range []int{1, 3, 4, 7} {
-		versions, err := f.x.FileInfo(f.ctx, "world", fmt.Sprintf("only-%d.txt", i), f.clock, 10)
-		require.NoError(t, err)
-		require.Empty(t, versions, "commit %d took its file", i)
+				if slices.Contains(retired, i) {
+					require.Empty(t, versions, "commit %d took its file", i)
+				} else {
+					require.Len(t, versions, 1, "commit %d keeps its file", i)
+				}
+			}
+		})
 	}
 }
