@@ -1,4 +1,4 @@
-h1:QgKBK+VcJ1Tj6aaVstUgMRuYQI4UJZsZbSf5bKjwkUw=
+h1:POE1VyHTu5yAcco83XNRzoiUpvxdxSML4HGlRhTR6m4=
 20260917165456_init.sql h1:PTj+mf/QIWqV1eD4e34Lg9KU2/gc8MDUkRH30aYka2w=
 20260918005534_index_symlinks.sql h1:Ii6fcjAqohSRVtgo7pUvC5MDq0hhdL60hjllMoYfnXY=
 20260918073700_damaged_paths.sql h1:7qTzF/skZ3Uk+BNq11aR2FS1z8RmeiUxft50nLUS1e0=
@@ -37,3 +37,4 @@ h1:QgKBK+VcJ1Tj6aaVstUgMRuYQI4UJZsZbSf5bKjwkUw=
 20261025184107_schedules.sql h1:aLvh6zcWYcTC+/3oyJHTrye1rDEajsNqpRU97Y4r08o=
 20261027133407_session_markers.sql h1:4j5m5s6LhBeg24m+Y7mVskwWEzNmtTQkZr0VYpU5vRQ=
 20261123131550_archive_keys.sql h1:oVg/qayuT+aBd0AC/WMLhEMXJJj3rRHK9WcCe8yyTao=
+20261201125331_open_paths.sql h1:lydQz6cFEgTlMI94m3Q7Wq6gPLO//I2ZFHejVvyZha4=

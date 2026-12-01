@@ -204,6 +204,14 @@ var (
 				},
 			},
 			{
+				Name:    "files_open_paths",
+				Unique:  false,
+				Columns: []*schema.Column{FilesColumns[14], FilesColumns[1]},
+				Annotation: &entsql.IndexAnnotation{
+					Where: "valid_until IS NULL",
+				},
+			},
+			{
 				Name:    "files_open_sizes",
 				Unique:  false,
 				Columns: []*schema.Column{FilesColumns[14], FilesColumns[11], FilesColumns[10]},
@@ -534,6 +542,14 @@ var (
 				Name:    "trees_open",
 				Unique:  false,
 				Columns: []*schema.Column{TreesColumns[6], TreesColumns[2]},
+				Annotation: &entsql.IndexAnnotation{
+					Where: "valid_until IS NULL",
+				},
+			},
+			{
+				Name:    "trees_open_paths",
+				Unique:  false,
+				Columns: []*schema.Column{TreesColumns[6], TreesColumns[1]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "valid_until IS NULL",
 				},
