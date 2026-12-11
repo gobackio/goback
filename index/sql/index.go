@@ -62,6 +62,7 @@ type Index struct {
 	backup.ObjectStore
 
 	location string
+	dir      string
 	db       *sql.DB
 	dialect  string
 	client   *ent.Client
@@ -149,8 +150,9 @@ func (x *Index) Open() error {
 		}
 
 		path := filepath.ToSlash(filepath.Join(dir, sqliteFile))
-		db, dialect, err = openSQLite("file:" + path + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(300000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_txlock=immediate")
+		db, dialect, err = openSQLite("file:" + path + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(300000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=journal_size_limit(67108864)&_txlock=immediate")
 		if err == nil {
+			x.dir = dir
 			// the pool keeps what it opens: a backup's workers query at
 			// once, and reopening the file with its pragmas for each
 			// statement costs more than the statement
