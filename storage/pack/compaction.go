@@ -666,6 +666,7 @@ func (rw *rewrite) lookUp(ctx context.Context, chunk []*archive, workers int) ([
 
 	var mtx sync.Mutex
 	standIn := make(map[string]*Version)
+	loaded := rw.ps.loadedNames()
 
 	grp, gctx = errgroup.WithContext(ctx)
 	grp.SetLimit(workers)
@@ -686,7 +687,7 @@ func (rw *rewrite) lookUp(ctx context.Context, chunk []*archive, workers int) ([
 			found := make(map[string]*Version)
 
 			for _, ref := range batch {
-				locs := rw.standIns(copies[string(ref.Hash)])
+				locs := rw.standIns(copies[string(ref.Hash)], loaded)
 				if len(locs) == 0 {
 					continue
 				}
@@ -751,7 +752,10 @@ func (ps *PackStorage) retireRewritten(obsolete []*archive, indexes map[string]I
 		retired = append(retired, indexes[archive.name])
 	}
 
-	ps.forgetArchives(names)
+	if err := ps.forgetArchives(names); err != nil {
+		ps.logger.Warn("removing the index rows of retired archives failed", "archives", len(names), "err", err)
+	}
+
 	ps.forgetCached(context.Background(), retired)
 
 	grp := new(errgroup.Group)
@@ -780,12 +784,18 @@ func (ps *PackStorage) retireRewritten(obsolete []*archive, indexes map[string]I
 
 // forgetArchives deletes the index rows of retired archives, and of those
 // an earlier call failed to, keeping all of them to try again when it
-// fails too.
-func (ps *PackStorage) forgetArchives(names []string) {
+// fails too. Rows this process deleted once are not asked for again.
+func (ps *PackStorage) forgetArchives(names []string) error {
 	ps.forgetMtx.Lock()
 	defer ps.forgetMtx.Unlock()
 
-	all := slices.Clone(names)
+	var all []string
+	for _, name := range names {
+		if !ps.forgotten[name] {
+			all = append(all, name)
+		}
+	}
+
 	for name := range ps.unforgotten {
 		all = append(all, name)
 	}
@@ -794,12 +804,10 @@ func (ps *PackStorage) forgetArchives(names []string) {
 	all = slices.Compact(all)
 
 	if len(all) == 0 {
-		return
+		return nil
 	}
 
 	if err := ps.index.DeleteArchives(all); err != nil {
-		ps.logger.Warn("removing the index rows of retired archives failed", "archives", len(all), "err", err)
-
 		if ps.unforgotten == nil {
 			ps.unforgotten = make(map[string]bool, len(all))
 		}
@@ -808,10 +816,35 @@ func (ps *PackStorage) forgetArchives(names []string) {
 			ps.unforgotten[name] = true
 		}
 
-		return
+		return err
+	}
+
+	if ps.forgotten == nil {
+		ps.forgotten = make(map[string]bool, len(all))
+	}
+
+	for _, name := range all {
+		ps.forgotten[name] = true
 	}
 
 	ps.unforgotten = nil
+
+	return nil
+}
+
+// forgetRetired deletes the index rows of the retired archives, and stops
+// remembering the ones it deleted earlier that are retired no longer.
+func (ps *PackStorage) forgetRetired(retired map[string]bool) error {
+	if err := ps.forgetArchives(slices.Collect(maps.Keys(retired))); err != nil {
+		return err
+	}
+
+	ps.forgetMtx.Lock()
+	defer ps.forgetMtx.Unlock()
+
+	maps.DeleteFunc(ps.forgotten, func(name string, _ bool) bool { return !retired[name] })
+
+	return nil
 }
 
 // progressEvery is how many rewritten archives pass between progress logs.
@@ -846,12 +879,13 @@ func (rw *rewrite) claim(hash []byte, mark *gcFile, pos int) bool {
 }
 
 // standIns returns the copies outside the group that may stand in for the
-// candidate's.
-func (rw *rewrite) standIns(copies []IndexLocation) []IndexLocation {
+// candidate's: those in an archive of loaded, the names of the archives
+// the process has loaded and not retired.
+func (rw *rewrite) standIns(copies []IndexLocation, loaded map[string]bool) []IndexLocation {
 	var out []IndexLocation
 
 	for i := range copies {
-		if rw.inGroup[copies[i].Archive] {
+		if rw.inGroup[copies[i].Archive] || !loaded[copies[i].Archive] {
 			continue
 		}
 

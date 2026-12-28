@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -37,9 +38,18 @@ func leaseName(n uint64) string {
 type maintenanceLease struct {
 	ps     *PackStorage
 	n      uint64
+	ctx    context.Context
 	cancel context.CancelFunc
 	done   chan struct{}
+
+	// renewed is the wall-clock time of the last renewal in Unix
+	// nanoseconds, which a suspended process sees jump
+	renewed atomic.Int64
 }
+
+// errLeaseLost is the answer to a step that would change the store after
+// this process's maintenance lease may have passed to another process.
+var errLeaseLost = errors.New("the maintenance lease may have passed to another process")
 
 // storedLease is a lease a listing found.
 type storedLease struct {
@@ -133,7 +143,9 @@ func (ps *PackStorage) leaseMaintenance(ctx context.Context) (*maintenanceLease,
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
-	lease := &maintenanceLease{ps: ps, n: n + 1, cancel: cancel, done: make(chan struct{})}
+	lease := &maintenanceLease{ps: ps, n: n + 1, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	lease.renewed.Store(time.Now().UnixNano())
+	ps.lease.Store(lease)
 
 	go lease.renew(ctx)
 
@@ -204,6 +216,7 @@ func (l *maintenanceLease) renew(ctx context.Context) {
 		}
 
 		renewed = time.Now()
+		l.renewed.Store(renewed.UnixNano())
 
 		if newer, err := l.ps.newerLease(l.n); err == nil && newer {
 			l.ps.logger.Warn("another process took the maintenance lease over", "lease", l.n)
@@ -217,10 +230,36 @@ func (l *maintenanceLease) renew(ctx context.Context) {
 // release ends the lease, leaving it stored as released for the next one
 // to follow.
 func (l *maintenanceLease) release() {
+	l.ps.lease.CompareAndSwap(l, nil)
 	l.cancel()
 	<-l.done
 
 	if err := l.ps.storeLease(l.n, leaseReleased); err != nil {
 		l.ps.logger.Warn("releasing the maintenance lease failed", "lease", l.n, "err", err)
 	}
+}
+
+// leaseHeld fails with errLeaseLost when the process maintains the store
+// under a lease another process may have taken over: one that went
+// unrenewed for nearly its lifetime, or one a newer lease follows.
+func (ps *PackStorage) leaseHeld() error {
+	l := ps.lease.Load()
+	if l == nil {
+		return nil
+	}
+
+	if l.ctx.Err() != nil || time.Since(time.Unix(0, l.renewed.Load())) >= maintenanceLeaseTTL-maintenanceLeaseRenewal {
+		return errLeaseLost
+	}
+
+	newer, err := ps.newerLease(l.n)
+	if err != nil {
+		return err
+	}
+
+	if newer {
+		return errLeaseLost
+	}
+
+	return nil
 }

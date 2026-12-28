@@ -158,3 +158,34 @@ func TestAMaintenanceLeaseHeldElsewhereKeepsTheStoreUntilReleasedOrUnrenewed(t *
 		})
 	}
 }
+
+func TestAProcessWhoseLeaseMayHavePassedOnStoresNoRetirement(t *testing.T) {
+	t.Run("unrenewed", func(t *testing.T) {
+		store := newTestStore(t, t.TempDir())
+		defer store.Close()
+
+		lease, _, err := store.leaseMaintenance(context.Background())
+		require.NoError(t, err)
+		require.NotNil(t, lease)
+		defer lease.release()
+
+		require.NoError(t, store.quarantineArchives([]string{"held"}, time.Now(), time.Hour))
+
+		lease.renewed.Store(time.Now().Add(-maintenanceLeaseTTL).UnixNano())
+		require.ErrorIs(t, store.quarantineArchives([]string{"lost"}, time.Now(), time.Hour), errLeaseLost)
+	})
+
+	t.Run("taken over", func(t *testing.T) {
+		base := t.TempDir()
+		store := newTestStore(t, base)
+		defer store.Close()
+
+		lease, _, err := store.leaseMaintenance(context.Background())
+		require.NoError(t, err)
+		require.NotNil(t, lease)
+		defer lease.release()
+
+		require.NoError(t, store.storeLease(lease.n+1, leaseData()))
+		require.ErrorIs(t, store.quarantineArchives([]string{"lost"}, time.Now(), time.Hour), errLeaseLost)
+	})
+}

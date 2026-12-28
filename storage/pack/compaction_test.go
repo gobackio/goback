@@ -238,10 +238,13 @@ func TestARewriteTrustsOnlyAReachableCopyOutsideItsGroup(t *testing.T) {
 		return copies
 	}
 
-	require.Empty(t, rw.standIns(nil))
-	require.Empty(t, rw.standIns(at("candidate")), "a copy the rewrite drops is no copy")
-	require.Empty(t, rw.standIns(at("candidate", "unreachable")), "an unreachable copy may be swept next")
-	require.Equal(t, at("reachable"), rw.standIns(at("unreachable", "reachable")))
+	loaded := map[string]bool{"candidate": true, "unreachable": true, "reachable": true}
+
+	require.Empty(t, rw.standIns(nil, loaded))
+	require.Empty(t, rw.standIns(at("candidate"), loaded), "a copy the rewrite drops is no copy")
+	require.Empty(t, rw.standIns(at("candidate", "unreachable"), loaded), "an unreachable copy may be swept next")
+	require.Equal(t, at("reachable"), rw.standIns(at("unreachable", "reachable"), loaded))
+	require.Empty(t, rw.standIns(at("retired"), loaded), "a row of an archive the process has not loaded is no copy")
 }
 
 func TestACompactionKeepsTheNewestTombstoneOfAnObject(t *testing.T) {

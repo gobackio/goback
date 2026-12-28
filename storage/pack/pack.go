@@ -12,8 +12,6 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
-	"maps"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -200,14 +198,16 @@ type PackStorage struct {
 	retiredRead map[string]retirement
 
 	// unforgotten names retired archives whose index rows are still to be
-	// deleted
+	// deleted, and forgotten those whose rows this process deleted
 	forgetMtx   sync.Mutex
 	unforgotten map[string]bool
+	forgotten   map[string]bool
 
 	sessionsMtx sync.Mutex
 	sessions    map[string]*writeSession
 
 	maintenanceMtx sync.Mutex
+	lease          atomic.Pointer[maintenanceLease]
 	atRest         *AtRestKey
 	logger         *slog.Logger
 }
@@ -1018,6 +1018,21 @@ func (ps *PackStorage) isRetired(name string) bool {
 	return ps.retired[name]
 }
 
+// loadedNames names the archives the process has loaded and not retired.
+func (ps *PackStorage) loadedNames() map[string]bool {
+	ps.mtx.RLock()
+	defer ps.mtx.RUnlock()
+
+	names := make(map[string]bool, len(ps.archives))
+	for _, a := range ps.archives {
+		if !ps.retired[a.name] {
+			names[a.name] = true
+		}
+	}
+
+	return names
+}
+
 // retireArchive unloads an archive a rewrite replaced and keeps it from
 // being opened again while its index rows and files go.
 func (ps *PackStorage) retireArchive(a *archive) {
@@ -1795,7 +1810,7 @@ func (ps *PackStorage) Close() error {
 func (ps *PackStorage) Open() error {
 	steps := laps.Start()
 
-	names, listed, err := ps.archiveNames()
+	names, listed, retired, err := ps.archiveListing()
 	if err != nil {
 		return errors.Wrap(err, "failed listing archive names")
 	}
@@ -1803,12 +1818,10 @@ func (ps *PackStorage) Open() error {
 	steps.Lap("list")
 
 	// a process that retired these may have stopped before their rows went
-	retired, err := ps.retiredArchives()
-	if err != nil {
-		return errors.Wrap(err, "failed listing retired archives")
+	if err := ps.forgetRetired(retired); err != nil {
+		ps.logger.Warn("removing the index rows of retired archives failed", "archives", len(retired), "err", err)
 	}
 
-	ps.forgetArchives(slices.Collect(maps.Keys(retired)))
 	steps.Lap("retired")
 
 	// sessions first: an archive of a live session is indexed pending under it
@@ -1863,8 +1876,6 @@ func (ps *PackStorage) Open() error {
 // commits of archives it loaded while they were pending, and unloads the
 // committed archives whose files are gone.
 func (ps *PackStorage) refreshArchives() error {
-	ps.forgetArchives(nil)
-
 	ps.mtx.RLock()
 	loaded := make(map[string]*archive, len(ps.archives))
 	for _, a := range ps.archives {
@@ -1883,9 +1894,15 @@ func (ps *PackStorage) refreshArchives() error {
 		a.mtx.RUnlock()
 	}
 
-	names, files, err := ps.archiveNames()
+	names, files, retired, err := ps.archiveListing()
 	if err != nil {
 		return errors.Wrap(err, "failed listing archive names")
+	}
+
+	// a rewrite must not take the rows a process that retired an archive
+	// left behind for a copy
+	if err := ps.forgetRetired(retired); err != nil {
+		return errors.Wrap(err, "removing the index rows of retired archives")
 	}
 
 	listed := make(map[string]bool, len(names))

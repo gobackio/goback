@@ -62,19 +62,26 @@ var archiveExts = []string{IndexExt, GCExt, CommittedExt, ArchiveSuffix}
 // and, when the storage is an InfoLister, what the listing said of each
 // archive file.
 func (ps *PackStorage) archiveNames() ([]string, map[string]*ListedFile, error) {
+	names, listed, _, err := ps.archiveListing()
+
+	return names, listed, err
+}
+
+// archiveListing is archiveNames, and also names the retired archives.
+func (ps *PackStorage) archiveListing() ([]string, map[string]*ListedFile, map[string]bool, error) {
 	var files []ListedFile
 
 	if lister, ok := ps.storage.(InfoLister); ok {
 		listed, err := lister.ListInfo(ArchiveSuffix)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 
 		files = listed
 	} else {
 		matches, err := ps.storage.List(ArchiveSuffix)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 
 		for _, match := range matches {
@@ -84,7 +91,7 @@ func (ps *PackStorage) archiveNames() ([]string, map[string]*ListedFile, error) 
 
 	retired, err := ps.retiredArchives()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	_, lister := ps.storage.(InfoLister)
@@ -103,7 +110,7 @@ func (ps *PackStorage) archiveNames() ([]string, map[string]*ListedFile, error) 
 		}
 	}
 
-	return names, listed, nil
+	return names, listed, retired, nil
 }
 
 // retiredArchives returns the names of the retired archives, by their own
@@ -220,6 +227,10 @@ func (ps *PackStorage) quarantineArchives(names []string, now time.Time, grace t
 }
 
 func (ps *PackStorage) storeRetirement(r retirement) error {
+	if err := ps.leaseHeld(); err != nil {
+		return err
+	}
+
 	id, err := uuid.NewRandom()
 	if err != nil {
 		return err
@@ -500,6 +511,12 @@ func (ps *PackStorage) purgeRetirements(due func(r storedRetirement) bool, quara
 		purging = append(purging, r)
 		for _, name := range r.Archives {
 			archives[name] = true
+		}
+	}
+
+	if len(purging) > 0 {
+		if err := ps.leaseHeld(); err != nil {
+			return 0, err
 		}
 	}
 
