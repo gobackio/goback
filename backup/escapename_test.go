@@ -11,13 +11,13 @@ func TestWindowsHolds(t *testing.T) {
 		require.True(t, WindowsHolds(name), name)
 	}
 
-	for _, name := range []string{"1700000000.M1P2.host:2,S", "aux.c", "CON", "nul.txt", "COM1", "lpt9.log", "com¹", "conin$", "con .txt", "...", ". .", "a?b", "a\x01b", `a"b`} {
+	for _, name := range []string{"1700000000.M1P2.host:2,S", "aux.c", "CON", "nul.txt", "COM1", "lpt9.log", "com¹", "conin$", "con .txt", "...", ". .", "a?b", "a\x01b", `a"b`, `a\b`} {
 		require.False(t, WindowsHolds(name), name)
 	}
 }
 
 func TestAnEscapedNameIsHeldAndReversed(t *testing.T) {
-	for _, name := range []string{"1700000000.M1P2.host:2,S", "aux.c", "CON", "a.", "a. ", "...", "50%:off", "a?b*c", "x" + EscapedSuffix} {
+	for _, name := range []string{"1700000000.M1P2.host:2,S", "aux.c", "CON", "a.", "a. ", "...", "50%:off", "a?b*c", `dev-disk-by\x2duuid.device`, "x" + EscapedSuffix} {
 		escaped := EscapeName(name)
 		require.True(t, WindowsHolds(escaped), escaped)
 

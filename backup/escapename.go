@@ -10,7 +10,8 @@ import (
 const EscapedSuffix = ".goback-escaped"
 
 // WindowsHolds reports whether Windows can hold an entry named name: one
-// without the characters it refuses, <>:"|?* and the control characters,
+// without the characters it refuses, <>:"|?*, the control characters and
+// the backslash, which separates names there,
 // that is no device name such as CON or aux.c, and that is not made of dots
 // and spaces alone. Windows drops the dots and spaces a name ends in, so it
 // holds "notes." as "notes".
@@ -19,7 +20,7 @@ func WindowsHolds(name string) bool {
 		return false
 	}
 
-	if strings.IndexFunc(name, func(r rune) bool { return r < 0x20 || strings.ContainsRune(`<>:"|?*`, r) }) >= 0 {
+	if strings.IndexFunc(name, func(r rune) bool { return r < 0x20 || strings.ContainsRune(`<>:"|?*\`, r) }) >= 0 {
 		return false
 	}
 
@@ -38,7 +39,7 @@ func EscapeName(name string) string {
 
 	for i := 0; i < len(name); i++ {
 		c := name[i]
-		if c < 0x20 || strings.IndexByte(`<>:"|?*%`, c) >= 0 || i >= end || i == 0 && reserved {
+		if c < 0x20 || strings.IndexByte(`<>:"|?*\%`, c) >= 0 || i >= end || i == 0 && reserved {
 			fmt.Fprintf(&b, "%%%02X", c)
 			continue
 		}

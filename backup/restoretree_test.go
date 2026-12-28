@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -168,18 +167,21 @@ func TestARestoreEscapesNamesThePlatformCannotHold(t *testing.T) {
 		b.file("ok.txt", "ok", 0o644),
 		b.file("a:b", "colon", 0o644),
 		b.dir("aux", 0o755, b.file("inner:x", "inner", 0o644)),
+		b.dir("x", 0o755),
+		b.file(`x\pwned`, "backslash", 0o644),
 	})...)
 
 	dst := t.TempDir()
 	restorer := &Restorer{Store: b.store}
 	require.NoError(t, restorer.RestoreTree(ctx, commit, dst, TreeOptions{EscapeNames: true}))
-	require.EqualValues(t, 3, restorer.Stats().NamesEscaped)
+	require.EqualValues(t, 4, restorer.Stats().NamesEscaped)
 	require.Zero(t, restorer.Stats().NamesLeftOut)
 	require.Equal(t, map[string][]byte{
 		"ok.txt":          []byte("ok"),
 		EscapeName("a:b"): []byte("colon"),
 		EscapeName("aux") + "/" + EscapeName("inner:x"): []byte("inner"),
-	}, readTree(t, dst))
+		EscapeName(`x\pwned`):                           []byte("backslash"),
+	}, readTree(t, dst), "a backslashed name stays a name of its own")
 }
 
 func TestAWalkRecordsEscapedNamesAsTheirOriginals(t *testing.T) {
@@ -225,10 +227,6 @@ func TestRestoreTreeRefusesAnEntryNamedOutsideItsDirectory(t *testing.T) {
 		"dot file":          {pwned(".")},
 		"nul":               {pwned("a\x00b")},
 		"slashed directory": {b.dir("a/..", 0o755, pwned("pwned"))},
-	}
-
-	if runtime.GOOS == "windows" {
-		cases["backslashed"] = []*proto.TreeNode{b.link("x", outside), pwned(`x\pwned`)}
 	}
 
 	for name, nodes := range cases {

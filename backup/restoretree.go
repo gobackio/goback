@@ -453,10 +453,10 @@ func (l *treeList) entry(top, into, under string, stat *proto.FileInfo, ref *pro
 }
 
 // checkName refuses the name of a tree entry that is no single name in a
-// directory, so it cannot reach outside the one it is listed in.
+// directory, so it cannot reach outside the one it is listed in. A name
+// with a backslash is one on every platform; Windows holds it only escaped.
 func checkName(name string) error {
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") ||
-		filepath.Separator == '\\' && strings.ContainsRune(name, '\\') {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") {
 		return fmt.Errorf("the tree holds an entry named %q, which is not a name", name)
 	}
 
