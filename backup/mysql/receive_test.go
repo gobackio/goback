@@ -839,3 +839,61 @@ func TestARestartWithoutItsSpoolKeepsTheLongerPartialUntilItIsPassed(t *testing.
 	after := rf.node(1, "binlog.000001.partial").GetSize()
 	require.Equal(t, before, after)
 }
+
+// downIndex fails the next down writes, as a store that is unreachable for
+// a while.
+type downIndex struct {
+	*sql.Index
+	down *atomic.Int32
+}
+
+func (d downIndex) Put(ctx context.Context, obj *proto.Object) error {
+	if d.down.Add(-1) >= 0 {
+		return errors.New("the store is unreachable")
+	}
+
+	return d.Index.Put(ctx, obj)
+}
+
+func TestAFullSpoolEndsTheDumpUntilACommitMakesRoom(t *testing.T) {
+	rf := newReceiverFixture(t)
+	rf.mustDump()
+
+	s := &binlogScript{serverID: 1}
+	s.open("binlog.000001", ts(0)).event(2, ts(time.Second), 50)
+	rf.script(s)
+	rf.script(&binlogScript{})
+
+	var down atomic.Int32
+	down.Store(2)
+
+	rf.stopAfter(30 * time.Minute)
+
+	r := rf.receiver()
+	r.MaxSpool = 1
+	r.Walker = func() *backup.Walker {
+		w := rf.walker("db-binlog")
+		w.Index, w.Root = downIndex{rf.index, &down}, rf.spool.Dir
+
+		return w
+	}
+
+	dial := r.dial
+	var dialedWhileDown bool
+	r.dial = func(id uint32, name string, pos int64) (binlogStream, error) {
+		dialedWhileDown = dialedWhileDown || down.Load() > 0 && len(rf.dump.dials) > 0
+		return dial(id, name, pos)
+	}
+
+	require.NoError(t, r.Run(context.Background(), rf.stop))
+	require.Equal(t, []string{"binlog.000001:4", "binlog.000001:154"}, rf.dump.dials, "the dump goes on where the spool ends")
+	require.False(t, dialedWhileDown, "no dump while the spool is full")
+
+	full := false
+	for _, st := range rf.reports {
+		full = full || st.SpoolFull
+	}
+
+	require.True(t, full)
+	require.False(t, rf.reports[len(rf.reports)-1].SpoolFull)
+}

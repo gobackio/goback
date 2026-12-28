@@ -75,6 +75,10 @@ type Receiver struct {
 	CommitEvery time.Duration
 	// CommitBytes of new binlog commit early; DefaultCommitBytes when zero.
 	CommitBytes int64
+	// MaxSpool, when above zero, bounds the spool while commits fail: once
+	// it holds MaxSpool bytes, the receiver ends the dump and connects
+	// again where the spool ends once a commit succeeds.
+	MaxSpool int64
 	// Logger is where the receiver reports; nil means slog.Default.
 	Logger *slog.Logger
 	// Committed, when set, hears of each commit once it is stored.
@@ -117,7 +121,10 @@ type ReceiverStatus struct {
 	LagBytes   int64   `json:"lag_bytes"`
 	LagSeconds float64 `json:"lag_seconds"`
 	SpoolBytes int64   `json:"spool_bytes"`
-	ServerID   uint32  `json:"server_id"`
+	// SpoolFull is set while receiving waits for a commit, the spool
+	// holding MaxSpool.
+	SpoolFull bool   `json:"spool_full,omitempty"`
+	ServerID  uint32 `json:"server_id"`
 	// Healthy is false while a received byte has waited for a commit, or
 	// the receiver for a connection, longer than three commit intervals.
 	Healthy bool `json:"-"`
@@ -257,6 +264,10 @@ type receiveRun struct {
 
 	stream    binlogStream
 	connected time.Time
+	// full is set while receiving waits for room in the spool; fullAt is
+	// when the spool was last measured for it.
+	full   bool
+	fullAt time.Time
 	// down is when the receiver last lost its connection
 	down    time.Time
 	backoff time.Duration
@@ -495,6 +506,11 @@ func (run *receiveRun) loop(ctx context.Context, stop <-chan struct{}) error {
 			return err
 		}
 
+		if run.waitForRoom(now) {
+			run.sleep(ctx, stop, receiveWait)
+			continue
+		}
+
 		if run.stream == nil {
 			if now.Before(run.retryAt) {
 				run.sleep(ctx, stop, min(receiveWait, run.retryAt.Sub(now)))
@@ -554,6 +570,44 @@ func (run *receiveRun) caughtUp() bool {
 	c := compareBinlogs(name, run.until.Name)
 
 	return c > 0 || c == 0 && pos >= run.until.Size
+}
+
+// waitForRoom reports whether receiving waits: while commits fail and the
+// spool holds MaxSpool, measured at most once per receiveWait. Waiting
+// ends the dump, which the server would otherwise end once its writes
+// time out.
+func (run *receiveRun) waitForRoom(now time.Time) bool {
+	r := run.r
+	full := run.full
+
+	switch {
+	case r.MaxSpool <= 0 || run.failures == 0:
+		full = false
+	case now.Sub(run.fullAt) >= receiveWait:
+		run.fullAt = now
+		full = run.spoolBytes() >= r.MaxSpool
+	}
+
+	if full == run.full {
+		return full
+	}
+
+	run.full = full
+
+	if !full {
+		r.logger().Info("receiving goes on")
+		return false
+	}
+
+	r.logger().Warn("the spool is full while commits fail; receiving waits for a commit", "max_spool", r.MaxSpool)
+
+	if name, pos, ok := run.w.resume(); ok {
+		run.from, run.fromPos = name, pos
+	}
+
+	run.disconnect()
+
+	return true
 }
 
 // sleep waits for d, or until stop or ctx ends.
@@ -1096,6 +1150,7 @@ func (run *receiveRun) report() {
 		Connected:  run.stream != nil,
 		LagBytes:   run.lagBytes,
 		SpoolBytes: run.spoolBytes(),
+		SpoolFull:  run.full,
 		ServerID:   run.serverID,
 		Healthy:    true,
 	}

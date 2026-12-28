@@ -51,6 +51,10 @@ var receiveCmd = cli.Command{
 			Usage: "commit early once this much new binlog has arrived",
 			Value: "256MiB",
 		},
+		cli.StringFlag{
+			Name:  "max-spool",
+			Usage: "while commits fail, stop receiving once the spool holds this much, and connect again once a commit succeeds; no bound by default",
+		},
 		cli.DurationFlag{
 			Name:  "window",
 			Usage: "how far back point-in-time recovery reaches at least; binlogs older than the newest dump before it are retired",
@@ -82,6 +86,13 @@ func receiveAction(c *cli.Context) error {
 		return cli.NewExitError("--commit-bytes: "+err.Error(), 2)
 	}
 
+	var maxSpool uint64
+	if c.String("max-spool") != "" {
+		if maxSpool, err = humanize.ParseBytes(c.String("max-spool")); err != nil {
+			return cli.NewExitError("--max-spool: "+err.Error(), 2)
+		}
+	}
+
 	if c.Uint("server-id") > 1<<32-1 {
 		return cli.NewExitError("--server-id must fit in 32 bits", 2)
 	}
@@ -106,6 +117,7 @@ func receiveAction(c *cli.Context) error {
 		ServerID:          uint32(c.Uint("server-id")),
 		CommitEvery:       c.Duration("commit-every"),
 		CommitBytes:       int64(commitBytes),
+		MaxSpool:          int64(maxSpool),
 		Window:            c.Duration("window"),
 		InitialRetention:  initial,
 		UntilCaughtUp:     c.Bool("until-caught-up"),

@@ -258,6 +258,7 @@ type PostgresBackup struct {
 	Slot              string        `yaml:"slot"`
 	CommitEvery       time.Duration `yaml:"commit-every"`
 	CommitBytes       string        `yaml:"commit-bytes"`
+	MaxSpool          string        `yaml:"max-spool"`
 	AllowUncappedSlot bool          `yaml:"allow-uncapped-slot"`
 	Window            time.Duration `yaml:"window"`
 	PITR              bool          `yaml:"pitr"`
@@ -291,6 +292,10 @@ func (p *PostgresBackup) validate(*Backup) []error {
 		errs = append(errs, fmt.Errorf("postgres.commit-bytes: %w", err))
 	}
 
+	if _, err := maxSpool(p.MaxSpool); err != nil {
+		errs = append(errs, fmt.Errorf("postgres.max-spool: %w", err))
+	}
+
 	return errs
 }
 
@@ -321,6 +326,7 @@ func (p *PostgresBackup) tasks(b *Backup) []*Task {
 	}
 
 	commitBytes, _ := humanize.ParseBytes(p.CommitBytes)
+	limit, _ := maxSpool(p.MaxSpool)
 	settings := job.PostgresReceiveSettings{
 		Set:               wal,
 		BaseSet:           base,
@@ -330,6 +336,7 @@ func (p *PostgresBackup) tasks(b *Backup) []*Task {
 		AllowUncappedSlot: p.AllowUncappedSlot,
 		CommitEvery:       p.CommitEvery,
 		CommitBytes:       int64(commitBytes),
+		MaxSpool:          limit,
 		Window:            p.Window,
 		InitialRetention:  &logRetention,
 	}
@@ -397,6 +404,17 @@ func holdsPassword(conninfo string) bool {
 	return strings.Contains(lower, "password=")
 }
 
+// maxSpool is the size s names, or zero, no bound, for an empty s.
+func maxSpool(s string) (int64, error) {
+	if s == "" {
+		return 0, nil
+	}
+
+	n, err := humanize.ParseBytes(s)
+
+	return int64(n), err
+}
+
 // MySQLBackup backs up a MySQL server: dumps and, with PITR, its binlogs
 // received as a replica, with goback mysql receive's settings.
 type MySQLBackup struct {
@@ -409,6 +427,7 @@ type MySQLBackup struct {
 	ServerID    uint32        `yaml:"server-id"`
 	CommitEvery time.Duration `yaml:"commit-every"`
 	CommitBytes string        `yaml:"commit-bytes"`
+	MaxSpool    string        `yaml:"max-spool"`
 	Window      time.Duration `yaml:"window"`
 	PITR        bool          `yaml:"pitr"`
 	// NoBinlogPosition, with pitr off, has dumps record no binlog position,
@@ -442,6 +461,10 @@ func (m *MySQLBackup) validate(*Backup) []error {
 
 	if _, err := humanize.ParseBytes(m.CommitBytes); err != nil {
 		errs = append(errs, fmt.Errorf("mysql.commit-bytes: %w", err))
+	}
+
+	if _, err := maxSpool(m.MaxSpool); err != nil {
+		errs = append(errs, fmt.Errorf("mysql.max-spool: %w", err))
 	}
 
 	return errs
@@ -506,6 +529,7 @@ func (m *MySQLBackup) tasks(b *Backup) []*Task {
 	}
 
 	commitBytes, _ := humanize.ParseBytes(m.CommitBytes)
+	limit, _ := maxSpool(m.MaxSpool)
 	settings := job.MySQLReceiveSettings{
 		Set:               binlog,
 		DumpSet:           dump,
@@ -514,6 +538,7 @@ func (m *MySQLBackup) tasks(b *Backup) []*Task {
 		ServerID:          m.serverID(b),
 		CommitEvery:       m.CommitEvery,
 		CommitBytes:       int64(commitBytes),
+		MaxSpool:          limit,
 		Window:            m.Window,
 		InitialRetention:  &logRetention,
 	}

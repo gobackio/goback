@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -749,4 +750,82 @@ func TestTheSpoolBridgesASlotLostWhileTheStoreIsDown(t *testing.T) {
 	require.NoError(t, stop())
 
 	require.Equal(t, "before|1000\nafter|1000\nwhile the store is down|8000\nonce it is back|1000", x.restore(time.Time{}))
+}
+
+// failingIndex fails every write while down is set, as a store that is
+// unreachable.
+type failingIndex struct {
+	*sql.Index
+	down *atomic.Bool
+}
+
+func (f failingIndex) Put(ctx context.Context, obj *proto.Object) error {
+	if f.down.Load() {
+		return errors.New("the store is unreachable")
+	}
+
+	return f.Index.Put(ctx, obj)
+}
+
+// spoolSize is what the files under dir hold.
+func spoolSize(t *testing.T, dir string) int64 {
+	t.Helper()
+
+	var total int64
+
+	require.NoError(t, filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+
+		info, err := d.Info()
+		if err == nil {
+			total += info.Size()
+		}
+
+		return err
+	}))
+
+	return total
+}
+
+func TestAFullSpoolLeavesTheWALInTheSlotUntilACommitMakesRoom(t *testing.T) {
+	x := startReplica(t, "17", "max_slot_wal_keep_size=1GB", "max_wal_size=1GB", "min_wal_size=32MB")
+
+	x.insert("before")
+	x.base()
+
+	var down, full atomic.Bool
+	down.Store(true)
+
+	r := x.receiver()
+	r.MaxSpool = 1
+	r.Walker = func() *backup.Walker {
+		return &backup.Walker{Index: failingIndex{x.f.index, &down}, Objects: x.f.index, Set: "db-wal", AgentID: "a", Root: x.spool.Dir, Workers: 2}
+	}
+	r.Report = func(st ReceiverStatus) {
+		if st.SpoolFull {
+			full.Store(true)
+		}
+	}
+
+	stop := x.start(r)
+
+	for deadline := time.Now().Add(time.Minute); !full.Load(); time.Sleep(200 * time.Millisecond) {
+		require.True(t, time.Now().Before(deadline), "the receiver never waited for room")
+	}
+
+	for range 8 {
+		x.insert("while the spool is full")
+		x.pg.psql("SELECT pg_switch_wal()")
+	}
+
+	time.Sleep(5 * time.Second)
+	require.Less(t, spoolSize(t, x.spool.Dir), int64(64<<20), "the WAL of eight segments waits in the slot")
+
+	down.Store(false)
+	x.caughtUp()
+	require.NoError(t, stop())
+
+	require.Equal(t, "before|1000\nwhile the spool is full|8000", x.restore(time.Time{}))
 }

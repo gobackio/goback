@@ -173,6 +173,10 @@ backups: [{name: w, cron: "0 3 30 2 *", path: {dir: /w}}]`,
 backups: [{name: db, postgres: {commit-every: 5s}}]`,
 		"postgres commit bytes that aren't a size": `
 backups: [{name: db, postgres: {commit-bytes: lots}}]`,
+		"a postgres max spool that isn't a size": `
+backups: [{name: db, postgres: {max-spool: lots}}]`,
+		"a mysql max spool that isn't a size": `
+backups: [{name: shop, mysql: {max-spool: lots}}]`,
 		"mysql without binlog positions but with pitr": `
 backups: [{name: shop, mysql: {no-binlog-position: true}}]`,
 		"an empty name part": `

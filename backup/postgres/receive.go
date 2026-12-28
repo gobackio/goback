@@ -78,6 +78,10 @@ type Receiver struct {
 	CommitEvery time.Duration
 	// CommitBytes of new WAL commit early; DefaultCommitBytes when zero.
 	CommitBytes int64
+	// MaxSpool, when above zero, bounds the spool while commits fail: once
+	// it holds MaxSpool bytes, receiving waits until a commit succeeds,
+	// and the WAL waits in the slot.
+	MaxSpool int64
 	// Logger is where the receiver reports; nil means slog.Default.
 	Logger *slog.Logger
 	// Committed, when set, hears of each commit once it is stored.
@@ -115,6 +119,9 @@ type ReceiverStatus struct {
 	LagBytes   int64   `json:"lag_bytes"`
 	LagSeconds float64 `json:"lag_seconds"`
 	SpoolBytes int64   `json:"spool_bytes"`
+	// SpoolFull is set while receiving waits for a commit, the spool
+	// holding MaxSpool.
+	SpoolFull bool `json:"spool_full,omitempty"`
 	// WALStatus and SafeWALSize are the slot's, as pg_replication_slots
 	// shows them; SafeWALSize is -1 when nothing bounds it.
 	WALStatus   string `json:"wal_status,omitempty"`
@@ -653,6 +660,11 @@ type session struct {
 	// past what was received; confirmed is the newest time it said so.
 	caughtUp  bool
 	confirmed time.Time
+
+	// full is set while receiving waits for room in the spool; fullAt is
+	// when the spool was last measured for it.
+	full   bool
+	fullAt time.Time
 }
 
 type commitDone struct {
@@ -782,6 +794,18 @@ func (s *session) run(ctx context.Context, stop <-chan struct{}) (err error) {
 			lastMonitor = now
 		}
 
+		if s.waitForRoom(now, failures) {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-stop:
+			case <-s.down:
+			case <-time.After(receiveWait):
+			}
+
+			continue
+		}
+
 		msg, err := s.stream.next(ctx, now.Add(receiveWait))
 		if err != nil {
 			if isRemovedWAL(err) && !s.received {
@@ -847,6 +871,33 @@ func (s *session) run(ctx context.Context, stop <-chan struct{}) (err error) {
 			}
 		}
 	}
+}
+
+// waitForRoom reports whether receiving waits: while commits fail and the
+// spool holds MaxSpool, measured at most once per receiveWait, unless the
+// server shuts down.
+func (s *session) waitForRoom(now time.Time, failures int) bool {
+	full := s.full
+
+	switch {
+	case s.r.MaxSpool <= 0 || failures == 0 || s.shuttingDown():
+		full = false
+	case now.Sub(s.fullAt) >= receiveWait:
+		s.fullAt = now
+		full = s.spoolBytes() >= s.r.MaxSpool
+	}
+
+	if full != s.full {
+		s.full = full
+
+		if full {
+			s.r.logger().Warn("the spool is full while commits fail; receiving waits for a commit, and the WAL waits in the slot", "max_spool", s.r.MaxSpool)
+		} else {
+			s.r.logger().Info("receiving goes on")
+		}
+	}
+
+	return full
 }
 
 // due reports whether a commit starts now, since after the last one
@@ -1034,6 +1085,7 @@ func (s *session) report() ReceiverStatus {
 		WALStatus:   s.walStatus,
 		SafeWALSize: s.safe,
 		SpoolBytes:  s.spoolBytes(),
+		SpoolFull:   s.full,
 		Healthy:     true,
 	}
 

@@ -53,6 +53,10 @@ var receiveCmd = cli.Command{
 			Usage: "commit early once this much new WAL has arrived",
 			Value: "256MiB",
 		},
+		cli.StringFlag{
+			Name:  "max-spool",
+			Usage: "while commits fail, stop receiving once the spool holds this much; the WAL waits in the slot; no bound by default",
+		},
 		cli.DurationFlag{
 			Name:  "window",
 			Usage: "how far back point-in-time recovery reaches at least; WAL older than the newest base backup before it is retired",
@@ -111,6 +115,13 @@ func receiveAction(c *cli.Context) error {
 		return cli.NewExitError("--commit-bytes: "+err.Error(), 2)
 	}
 
+	var maxSpool uint64
+	if c.String("max-spool") != "" {
+		if maxSpool, err = humanize.ParseBytes(c.String("max-spool")); err != nil {
+			return cli.NewExitError("--max-spool: "+err.Error(), 2)
+		}
+	}
+
 	initial := common.InitialRetention(c)
 
 	ctx, stop := common.Graceful(c, c.Duration("shutdown-grace"))
@@ -134,6 +145,7 @@ func receiveAction(c *cli.Context) error {
 		AllowUncappedSlot: c.Bool("allow-uncapped-slot"),
 		CommitEvery:       c.Duration("commit-every"),
 		CommitBytes:       int64(commitBytes),
+		MaxSpool:          int64(maxSpool),
 		Window:            c.Duration("window"),
 		InitialRetention:  initial,
 		UntilCaughtUp:     c.Bool("until-caught-up"),

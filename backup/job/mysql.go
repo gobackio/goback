@@ -86,6 +86,8 @@ type MySQLReceiveSettings struct {
 	ServerID    uint32
 	CommitEvery time.Duration
 	CommitBytes int64
+	// MaxSpool, when above zero, bounds the spool while commits fail.
+	MaxSpool int64
 	// Window is how far back point-in-time recovery reaches at least.
 	Window time.Duration
 	// InitialRetention, when set, is the retention policy the set starts
@@ -134,6 +136,7 @@ func MySQLReceive(ctx context.Context, env *Env, s MySQLReceiveSettings, stop <-
 		Window:        s.Window,
 		CommitEvery:   s.CommitEvery,
 		CommitBytes:   s.CommitBytes,
+		MaxSpool:      s.MaxSpool,
 		Logger:        env.logger(),
 		Committed:     committed,
 		Report:        report,
