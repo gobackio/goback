@@ -25,7 +25,7 @@ func TestTheRestoreCommandReadsTheFlagsWithAVariableFromTheEnvFile(t *testing.T)
 	restore := restoreCmd
 	restore.Action = func(c *cli.Context) error {
 		var err error
-		command, env, err = invocation(c, "/srv/pg.goback.env")
+		command, env, err = invocation(c)
 
 		return err
 	}
@@ -50,25 +50,36 @@ func TestTheRestoreCommandReadsTheFlagsWithAVariableFromTheEnvFile(t *testing.T)
 	require.Equal(t, map[string]string{"GOBACK_STORAGE": "goback://s3cr3t@backup:7000", "GOBACK_PASSPHRASE": "correct horse", "GOBACK_JSON": "true"}, env)
 	require.NotContains(t, command, "s3cr3t")
 	require.NotContains(t, command, "horse")
-	require.True(t, strings.HasSuffix(command, " --env-file '/srv/pg.goback.env' '--agent-id=pg'"), command)
+	require.True(t, strings.HasSuffix(command, " '--agent-id=pg'"), command)
+	require.NotContains(t, command, "--env-file")
 }
 
-func TestWALGetStopsRecoveryWhenItCannotReadTheCommit(t *testing.T) {
+func walGet(t *testing.T, args ...string) error {
 	walGetRetries = nil
 
 	app := cli.NewApp()
 	app.Commands = []cli.Command{Command}
 	app.Flags = []cli.Flag{
-		cli.StringFlag{Name: "storage"},
-		cli.StringFlag{Name: "index"},
+		cli.StringFlag{Name: "storage", EnvVar: "GOBACK_STORAGE"},
+		cli.StringFlag{Name: "index", EnvVar: "GOBACK_INDEX"},
 	}
 	app.ExitErrHandler = func(*cli.Context, error) {}
 
 	dir := t.TempDir()
-	err := app.Run([]string{"goback", "--storage", filepath.Join(dir, "store"), "--index", filepath.Join(dir, "index"),
-		"postgres", "wal-get", "--wal-set", "db-wal", "--commit", strings.Repeat("00", 32), "000000010000000000000001", filepath.Join(dir, "RECOVERYXLOG")})
 
+	return app.Run(append([]string{"goback", "--storage", filepath.Join(dir, "store"), "--index", filepath.Join(dir, "index"),
+		"postgres", "wal-get", "--wal-set", "db-wal", "--commit", strings.Repeat("00", 32)},
+		append(args, "000000010000000000000001", filepath.Join(dir, "RECOVERYXLOG"))...))
+}
+
+func TestWALGetStopsRecoveryWhenItCannotReadTheCommit(t *testing.T) {
 	var coded cli.ExitCoder
-	require.ErrorAs(t, err, &coded)
+	require.ErrorAs(t, walGet(t), &coded)
+	require.Greater(t, coded.ExitCode(), 125)
+}
+
+func TestWALGetStopsRecoveryWhenItCannotReadItsEnvFile(t *testing.T) {
+	var coded cli.ExitCoder
+	require.ErrorAs(t, walGet(t, "--env-file", filepath.Join(t.TempDir(), "missing.env")), &coded)
 	require.Greater(t, coded.ExitCode(), 125)
 }

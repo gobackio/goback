@@ -117,8 +117,9 @@ func EnvFile(dir string) (string, error) {
 // envEscape escapes a value for the double quotes of an env file.
 var envEscape = strings.NewReplacer(`\`, `\\`, "\n", `\n`, "\r", `\r`, `"`, `\"`, "!", `\!`, "$", `\$`, "`", "\\`")
 
-// writeEnv writes env to path, readable by its owner alone.
-func writeEnv(path string, env map[string]string) error {
+// writeEnv writes env to path, readable by its owner alone, who is the
+// owner of dir when the process runs as root.
+func writeEnv(path, dir string, env map[string]string) error {
 	var b strings.Builder
 	for _, name := range slices.Sorted(maps.Keys(env)) {
 		fmt.Fprintf(&b, "%s=\"%s\"\n", name, envEscape.Replace(env[name]))
@@ -130,6 +131,10 @@ func writeEnv(path string, env map[string]string) error {
 	}
 
 	err = f.Chmod(0o600)
+	if err == nil {
+		err = shareOwner(f, dir)
+	}
+
 	if _, writeErr := f.WriteString(b.String()); err == nil {
 		err = writeErr
 	}
@@ -455,7 +460,7 @@ func (r *Restore) configureRecovery(ctx context.Context, dir string, base *proto
 			return err
 		}
 
-		if err := writeEnv(path, r.Env); err != nil {
+		if err := writeEnv(path, dir, r.Env); err != nil {
 			return fmt.Errorf("writing the restore_command's settings: %w", err)
 		}
 

@@ -108,13 +108,17 @@ func restoreAction(c *cli.Context) error {
 				return err
 			}
 
-			if goback, r.Env, err = invocation(c, envFile); err != nil {
+			if goback, r.Env, err = invocation(c); err != nil {
 				return err
 			}
+
+			goback += " postgres wal-get --env-file " + postgres.ShellQuote(envFile)
+		} else {
+			goback += " postgres wal-get"
 		}
 
 		r.RestoreCommand = func(wal *proto.Ref) string {
-			return strings.ReplaceAll(goback, "%", "%%") + " postgres wal-get --wal-set " + postgres.ShellQuote(c.String("wal-set")) + " --commit " + hex.EncodeToString(wal.Hash) + " %f %p"
+			return strings.ReplaceAll(goback, "%", "%%") + " --wal-set " + postgres.ShellQuote(c.String("wal-set")) + " --commit " + hex.EncodeToString(wal.Hash) + " %f %p"
 		}
 	}
 
@@ -150,17 +154,17 @@ func restoreAction(c *cli.Context) error {
 	return nil
 }
 
-// invocation is this binary reading envFile, quoted for the shell
-// restore_command runs in, and the global flags it was started with as it
-// is to read them: those with an environment variable in env, the others
-// on its command line.
-func invocation(c *cli.Context, envFile string) (string, map[string]string, error) {
+// invocation is this binary, quoted for the shell restore_command runs in,
+// and the global flags it was started with as it is to read them: those
+// with an environment variable in env, for its env file, the others on
+// its command line.
+func invocation(c *cli.Context) (string, map[string]string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", nil, err
 	}
 
-	words := []string{postgres.ShellQuote(exe), "--env-file", postgres.ShellQuote(envFile)}
+	words := []string{postgres.ShellQuote(exe)}
 	env := map[string]string{}
 
 	for c.Parent() != nil {
@@ -215,6 +219,10 @@ var walGetCmd = cli.Command{
 			Name:  "commit",
 			Usage: "ref of the WAL commit, in hex",
 		},
+		cli.StringFlag{
+			Name:  "env-file",
+			Usage: "file of KEY=value lines the global flags with a variable are read from",
+		},
 	},
 	Action: walGetAction,
 }
@@ -227,7 +235,17 @@ const walGetFatal = 255
 // walGetRetries are the waits before each retry of a failed fetch.
 var walGetRetries = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}
 
-func walGetAction(c *cli.Context) error {
+func walGetAction(c *cli.Context) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = cli.NewExitError(fmt.Sprint(p), walGetFatal)
+		}
+	}()
+
+	if err := common.LoadEnvFile(c, c.String("env-file")); err != nil {
+		return cli.NewExitError(err.Error(), walGetFatal)
+	}
+
 	hash, err := hex.DecodeString(c.String("commit"))
 	if c.NArg() != 2 || err != nil || len(hash) == 0 || c.String("wal-set") == "" {
 		return cli.NewExitError("--wal-set, --commit and the file's name and destination are required", walGetFatal)
