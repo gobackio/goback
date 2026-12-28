@@ -5,7 +5,9 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -132,4 +134,22 @@ func TestEmptyHooksAreNoOps(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, out)
 	require.NoError(t, r.RunPost(context.Background()))
+}
+
+func TestAHookRunsAQuotedPathWithQuotedArguments(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "hook dir")
+	require.NoError(t, os.Mkdir(dir, 0o755))
+
+	script, content := filepath.Join(dir, "my hook.sh"), "#!/bin/sh\necho \"got $1\"\n"
+	if runtime.GOOS == "windows" {
+		script, content = filepath.Join(dir, "my hook.cmd"), "@echo got %~1\r\n"
+	}
+
+	require.NoError(t, os.WriteFile(script, []byte(content), 0o755))
+
+	r := &Runner{Pre: `"` + script + `" "an arg"`, Stdout: io.Discard}
+
+	out, err := r.RunPre(context.Background())
+	require.NoError(t, err)
+	require.Contains(t, out, "got an arg")
 }
