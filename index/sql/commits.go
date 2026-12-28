@@ -1220,6 +1220,10 @@ func (d *treeDiff) dir(l *level, trees map[string][]byte, files map[string]*ent.
 		}
 
 		if info.IsDir() {
+			if _, open := files[child]; open {
+				d.closeFiles = append(d.closeFiles, child)
+			}
+
 			cur, open := trees[child]
 			if open && bytes.Equal(cur, node.GetRef().GetHash()) {
 				continue
@@ -1233,6 +1237,12 @@ func (d *treeDiff) dir(l *level, trees map[string][]byte, files map[string]*ent.
 			descend = append(descend, descent{path: child, node: node, from: l})
 
 			continue
+		}
+
+		// a directory that became a file vanished with all it held
+		if _, open := trees[child]; open {
+			d.closeTrees = append(d.closeTrees, child)
+			vanished = append(vanished, child)
 		}
 
 		cur, open := files[child]
