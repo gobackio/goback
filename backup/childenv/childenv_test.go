@@ -23,6 +23,18 @@ func TestEnvironLeavesOutGobacksSecrets(t *testing.T) {
 	}
 }
 
+func TestEnvironLeavesOutWhatWasWithheld(t *testing.T) {
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "bucket-secret")
+	t.Setenv("AWS_REGION", "eu-central-1")
+
+	t.Cleanup(func() { withheld = nil })
+	Withhold("AWS_SECRET_ACCESS_KEY")
+
+	env := Environ()
+	require.Contains(t, env, "AWS_REGION=eu-central-1")
+	require.NotContains(t, env, "AWS_SECRET_ACCESS_KEY=bucket-secret")
+}
+
 func TestEnvironKeepsLocationsWithoutACredential(t *testing.T) {
 	t.Setenv("GOBACK_STORAGE", "gs://bucket/a@b")
 	t.Setenv("GOBACK_INDEX", "/var/lib/goback")
