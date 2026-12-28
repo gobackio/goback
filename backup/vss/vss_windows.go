@@ -224,9 +224,10 @@ func (s *Snapshot) release() error {
 
 	var deleted int32
 	var undeleted windows.GUID
-	delErr := s.vss.call("DeleteSnapshots", s.vss.vtbl().deleteSnapshots,
+	r, _, _ := syscall.SyscallN(s.vss.vtbl().deleteSnapshots, uintptr(unsafe.Pointer(s.vss)),
 		uintptr(unsafe.Pointer(&s.set)), vssObjectSnapshotSet, 1,
 		uintptr(unsafe.Pointer(&deleted)), uintptr(unsafe.Pointer(&undeleted)))
+	delErr := check("DeleteSnapshots", r)
 
 	return errors.Join(err, delErr)
 }
@@ -494,6 +495,8 @@ func (b *backupComponents) vtbl() *backupComponentsVtbl {
 	return b.vtable
 }
 
+// call calls method of b with args, which hold no pointer to Go memory: a
+// call passing one converts it in its own syscall.SyscallN expression.
 func (b *backupComponents) call(name string, method uintptr, args ...uintptr) error {
 	r, _, _ := syscall.SyscallN(method, append([]uintptr{uintptr(unsafe.Pointer(b))}, args...)...)
 	return check(name, r)
@@ -507,7 +510,8 @@ func (b *backupComponents) release() {
 // it when ctx ends first.
 func (b *backupComponents) wait(ctx context.Context, name string, method uintptr) error {
 	var op *async
-	if err := b.call(name, method, uintptr(unsafe.Pointer(&op))); err != nil {
+	r, _, _ := syscall.SyscallN(method, uintptr(unsafe.Pointer(b)), uintptr(unsafe.Pointer(&op)))
+	if err := check(name, r); err != nil {
 		return err
 	}
 	defer op.release()
@@ -545,10 +549,10 @@ func (b *backupComponents) isVolumeSupported(volume string) (bool, error) {
 
 	var provider windows.GUID
 	var supported int32
-	err = b.call("IsVolumeSupported", b.vtbl().isVolumeSupported,
+	r, _, _ := syscall.SyscallN(b.vtbl().isVolumeSupported, uintptr(unsafe.Pointer(b)),
 		uintptr(unsafe.Pointer(&provider)), uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&supported)))
 
-	return supported != 0, err
+	return supported != 0, check("IsVolumeSupported", r)
 }
 
 // startSnapshotSet starts the set, waiting out another requester's set
@@ -556,7 +560,8 @@ func (b *backupComponents) isVolumeSupported(volume string) (bool, error) {
 func (b *backupComponents) startSnapshotSet(ctx context.Context) (windows.GUID, error) {
 	for {
 		var set windows.GUID
-		err := b.call("StartSnapshotSet", b.vtbl().startSnapshotSet, uintptr(unsafe.Pointer(&set)))
+		r, _, _ := syscall.SyscallN(b.vtbl().startSnapshotSet, uintptr(unsafe.Pointer(b)), uintptr(unsafe.Pointer(&set)))
+		err := check("StartSnapshotSet", r)
 		if !errors.Is(err, vssESnapshotSetInProgress) {
 			return set, err
 		}
@@ -576,10 +581,10 @@ func (b *backupComponents) addToSnapshotSet(volume string) (windows.GUID, error)
 	}
 
 	var provider, id windows.GUID
-	err = b.call("AddToSnapshotSet", b.vtbl().addToSnapshotSet,
+	r, _, _ := syscall.SyscallN(b.vtbl().addToSnapshotSet, uintptr(unsafe.Pointer(b)),
 		uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&provider)), uintptr(unsafe.Pointer(&id)))
 
-	return id, err
+	return id, check("AddToSnapshotSet", r)
 }
 
 // snapshotProperties is VSS_SNAPSHOT_PROP.
@@ -603,9 +608,9 @@ type snapshotProperties struct {
 // \\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy3.
 func (b *backupComponents) deviceObject(id windows.GUID) (string, error) {
 	var props snapshotProperties
-	err := b.call("GetSnapshotProperties", b.vtbl().getSnapshotProperties,
+	r, _, _ := syscall.SyscallN(b.vtbl().getSnapshotProperties, uintptr(unsafe.Pointer(b)),
 		uintptr(unsafe.Pointer(&id)), uintptr(unsafe.Pointer(&props)))
-	if err != nil {
+	if err := check("GetSnapshotProperties", r); err != nil {
 		return "", err
 	}
 	defer freeSnapshotProperties.Call(uintptr(unsafe.Pointer(&props)))
