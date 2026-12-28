@@ -114,7 +114,29 @@ func (x *Index) evaluateSet(ctx context.Context, tx *ent.Tx, setID int64, now ti
 		return err
 	}
 
-	if len(rows) == 0 {
+	// a commit deleted_refs names is on its way to a tombstone, which the
+	// next retirement finishes, so it no longer counts
+	given, err := c.CommitRow.Query().Where(commitrow.SetID(setID), commitrow.TombstonedAtIsNil(), commitrow.DeletedAtIsNil(), givenUp()).
+		Select(commitrow.FieldRef).Strings(ctx)
+	if err != nil {
+		return err
+	}
+
+	var unfinished []*ent.CommitRow
+
+	rows = slices.DeleteFunc(rows, func(row *ent.CommitRow) bool {
+		if !slices.Contains(given, string(row.Ref)) {
+			return false
+		}
+
+		if row.ExpiresAt == nil {
+			unfinished = append(unfinished, row)
+		}
+
+		return true
+	})
+
+	if len(rows) == 0 && len(unfinished) == 0 {
 		return nil
 	}
 
@@ -143,6 +165,11 @@ func (x *Index) evaluateSet(ctx context.Context, tx *ent.Tx, setID int64, now ti
 		retire  [][]byte
 		changed []int
 	)
+
+	for _, row := range unfinished {
+		retire = append(retire, row.Ref)
+		changed = append(changed, row.ID)
+	}
 
 	for i, d := range retention.Evaluate(commits, cfg.policy, now) {
 		row := rows[i]
@@ -192,6 +219,13 @@ func (x *Index) evaluateSet(ctx context.Context, tx *ent.Tx, setID int64, now ti
 		return c.CommitRow.Update().Where(commitrow.RefIn(batch...)).SetRetainedBy("").SetRetireAt(now).SetRetirePolicy(string(policy)).
 			SetExpiresAt(now).Exec(ctx)
 	})
+}
+
+// givenUp selects the commits deleted_refs names.
+func givenUp() predicate.CommitRow {
+	return func(s *entsql.Selector) {
+		s.Where(entsql.In(s.C(commitrow.FieldRef), entsql.Select(deletedref.FieldRef).From(entsql.Table(deletedref.Table))))
+	}
 }
 
 // pinsInSet keeps the pins whose target is a commit of the set.
