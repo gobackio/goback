@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -216,6 +217,10 @@ func (w *binlogWriter) begin(name string, pos int64) error {
 
 	if pos != binlogHeaderBytes {
 		return fmt.Errorf("the server sends %s from %d, and the receiver holds none of it", name, pos)
+	}
+
+	if _, _, ok := splitBinlog(name); !ok || filepath.Base(name) != name || !filepath.IsLocal(name) || strings.HasSuffix(name, partialSuffix) {
+		return fmt.Errorf("the server names a binlog %q", name)
 	}
 
 	file, err := os.OpenFile(w.path(name), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)

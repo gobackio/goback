@@ -759,3 +759,22 @@ func TestARestartedReceiverThatMayNotReadItsPartialBinlogCommitsItWhole(t *testi
 	require.NoError(t, err)
 	require.Empty(t, files)
 }
+
+func TestTheReceiverWritesOnlyBinlogsTheServerNamesPlainly(t *testing.T) {
+	dir := t.TempDir()
+	spool := Spool{Dir: filepath.Join(dir, "spool")}
+
+	w, err := openBinlogWriter(spool)
+	require.NoError(t, err)
+	defer w.stop()
+
+	for _, name := range []string{"x/../../../escaped.000001", "../escaped.000001", `..\escaped.000001`, "escaped", "binlog.000001.partial"} {
+		require.Error(t, w.begin(name, binlogHeaderBytes), name)
+	}
+
+	require.NoError(t, w.begin("binlog.000001", binlogHeaderBytes))
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "the receiver wrote outside its spool")
+}
