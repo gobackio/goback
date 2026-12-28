@@ -55,8 +55,12 @@ const (
 )
 
 // serveUploads is how many SendUpload streams a store server ingests at
-// once, each holding up to a few dozen MiB; one past them waits.
-const serveUploads = 16
+// once, each holding up to a few dozen MiB; one past them waits. An upload
+// that sends nothing for serveUploadIdle ends.
+const (
+	serveUploads    = 16
+	serveUploadIdle = 5 * time.Minute
+)
 
 // ServeOptions say how Serve serves a store.
 type ServeOptions struct {
@@ -145,7 +149,7 @@ func (r *Repo) Serve(ctx context.Context, listener net.Listener, opts ServeOptio
 		grpc.KeepaliveParams(serveKeepalive),
 		grpc.StatsHandler(otelgrpc.NewServerHandler(otelgrpc.WithPublicEndpoint())),
 		grpc.ChainUnaryInterceptor(recoverUnary(logger), health.Unary(auth.Unary(keys), gateUnary, remote.UnaryInterceptor())),
-		grpc.ChainStreamInterceptor(recoverStream(logger), health.Stream(auth.Stream(keys), gateStream, uploadSlots(serveUploads), remote.StreamInterceptor())),
+		grpc.ChainStreamInterceptor(recoverStream(logger), health.Stream(auth.Stream(keys), gateStream, uploadSlots(serveUploads, serveUploadIdle), remote.StreamInterceptor())),
 	)
 
 	proto.RegisterStoreServer(srv, remote)
@@ -295,9 +299,11 @@ type admitted struct {
 
 func (s admitted) Context() context.Context { return s.ctx }
 
-// uploadSlots has at most n SendUpload streams run at once; the others wait
-// for one of them to end, or for their own call to.
-func uploadSlots(n int64) grpc.StreamServerInterceptor {
+// uploadSlots has at most n SendUpload streams ingest at once: a stream
+// takes a slot once its first message arrived, and the others wait for one
+// to end, or for their own call to. A stream that sends nothing for idle
+// ends.
+func uploadSlots(n int64, idle time.Duration) grpc.StreamServerInterceptor {
 	slots := semaphore.NewWeighted(n)
 
 	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
@@ -305,12 +311,52 @@ func uploadSlots(n int64) grpc.StreamServerInterceptor {
 			return handler(srv, ss)
 		}
 
-		if err := slots.Acquire(ss.Context(), 1); err != nil {
+		s := &slottedStream{ServerStream: ss, slots: slots, idle: idle}
+		defer s.release()
+
+		return handler(srv, s)
+	}
+}
+
+// slottedStream is a SendUpload stream that takes an upload slot with its
+// first message.
+type slottedStream struct {
+	grpc.ServerStream
+	slots *semaphore.Weighted
+	idle  time.Duration
+	held  bool
+}
+
+func (s *slottedStream) RecvMsg(m any) error {
+	received := make(chan error, 1)
+	go func() { received <- s.ServerStream.RecvMsg(m) }()
+
+	timer := time.NewTimer(s.idle)
+	defer timer.Stop()
+
+	select {
+	case err := <-received:
+		if err != nil {
+			return err
+		}
+	case <-timer.C:
+		return status.Errorf(codes.DeadlineExceeded, "the upload sent nothing for %v", s.idle)
+	}
+
+	if !s.held {
+		if err := s.slots.Acquire(s.Context(), 1); err != nil {
 			return status.FromContextError(err).Err()
 		}
-		defer slots.Release(1)
 
-		return handler(srv, ss)
+		s.held = true
+	}
+
+	return nil
+}
+
+func (s *slottedStream) release() {
+	if s.held {
+		s.slots.Release(1)
 	}
 }
 

@@ -466,14 +466,31 @@ type streamCalled struct {
 
 func (s streamCalled) Context() context.Context { return s.ctx }
 
+// sendingStream is an upload stream whose messages arrive at once.
+type sendingStream struct{ streamCalled }
+
+func (sendingStream) RecvMsg(any) error { return nil }
+
+// silentStream is an upload stream that sends nothing until its call ends.
+type silentStream struct{ streamCalled }
+
+func (s silentStream) RecvMsg(any) error {
+	<-s.ctx.Done()
+	return s.ctx.Err()
+}
+
 func TestOnlySoManyUploadsRunAtOnceAndTheRestWait(t *testing.T) {
-	slots := uploadSlots(2)
+	slots := uploadSlots(2, time.Minute)
 	upload := &grpc.StreamServerInfo{FullMethod: proto.Store_SendUpload_FullMethodName}
 	ctx := context.Background()
 
 	release := make(chan struct{})
 	running := make(chan struct{}, 3)
-	hold := func(any, grpc.ServerStream) error {
+	hold := func(_ any, ss grpc.ServerStream) error {
+		if err := ss.RecvMsg(nil); err != nil {
+			return err
+		}
+
 		running <- struct{}{}
 		<-release
 		return nil
@@ -481,7 +498,7 @@ func TestOnlySoManyUploadsRunAtOnceAndTheRestWait(t *testing.T) {
 
 	done := make(chan error, 3)
 	for range 3 {
-		go func() { done <- slots(nil, streamCalled{ctx: ctx}, upload, hold) }()
+		go func() { done <- slots(nil, sendingStream{streamCalled{ctx: ctx}}, upload, hold) }()
 	}
 
 	<-running
@@ -497,7 +514,7 @@ func TestOnlySoManyUploadsRunAtOnceAndTheRestWait(t *testing.T) {
 
 	gone, cancel := context.WithCancel(ctx)
 	cancel()
-	require.Equal(t, codes.Canceled, status.Code(slots(nil, streamCalled{ctx: gone}, upload, hold)), "a waiting call ends with its context")
+	require.Equal(t, codes.Canceled, status.Code(slots(nil, sendingStream{streamCalled{ctx: gone}}, upload, hold)), "a waiting call ends with its context")
 
 	release <- struct{}{}
 	<-running
@@ -506,6 +523,23 @@ func TestOnlySoManyUploadsRunAtOnceAndTheRestWait(t *testing.T) {
 	for range 3 {
 		require.NoError(t, <-done)
 	}
+}
+
+func TestAnUploadThatSendsNothingHoldsNoSlotAndEnds(t *testing.T) {
+	slots := uploadSlots(1, 50*time.Millisecond)
+	upload := &grpc.StreamServerInfo{FullMethod: proto.Store_SendUpload_FullMethodName}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	silent := make(chan error, 1)
+	go func() {
+		silent <- slots(nil, silentStream{streamCalled{ctx: ctx}}, upload, func(_ any, ss grpc.ServerStream) error { return ss.RecvMsg(nil) })
+	}()
+
+	require.NoError(t, slots(nil, sendingStream{streamCalled{ctx: context.Background()}}, upload, func(_ any, ss grpc.ServerStream) error { return ss.RecvMsg(nil) }),
+		"a silent upload holds no slot")
+	require.Equal(t, codes.DeadlineExceeded, status.Code(<-silent))
 }
 
 func TestServeRefusesAnAdminKeyThatIsTheBackupKey(t *testing.T) {
