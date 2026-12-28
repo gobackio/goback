@@ -191,7 +191,7 @@ func TestQuerySetsPagesBySize(t *testing.T) {
 		}
 
 		got = append(got, setNames(page)...)
-		q.After, q.AfterSize = page[len(page)-1].Name, page[len(page)-1].PhysicalSize
+		q.After, q.AfterSize, q.AfterID = page[len(page)-1].Name, page[len(page)-1].PhysicalSize, page[len(page)-1].ID
 	}
 
 	require.Equal(t, []string{"b", "d", "a", "c"}, got, "largest first, by name within a size, unmeasured left out")

@@ -76,11 +76,13 @@ type SetQuery struct {
 	// BySize lists only the sets a garbage collection measured, largest
 	// PhysicalSize first and by name within a size, instead of by name.
 	BySize bool
-	// After and AfterSize are the Name and PhysicalSize of the last set of
-	// the previous page; AfterSize counts only with BySize. An empty After
-	// starts at the first set.
+	// After, AfterSize and AfterID are the Name, PhysicalSize and ID of the
+	// last set of the previous page; AfterSize counts only with BySize. An
+	// empty After starts at the first set. Sets of one name follow in ID
+	// order, and a zero AfterID skips every set of After's name.
 	After     string
 	AfterSize int64
+	AfterID   int64
 	// Limit is the most sets a page holds; zero holds every one.
 	Limit int
 }

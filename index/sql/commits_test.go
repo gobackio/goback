@@ -1556,6 +1556,36 @@ func TestARecreatedSetTakesItsNameUnlessTheDatabasesOwnConstraintSaysAnotherSetH
 	require.Equal(t, set.StateActive, state(other+2))
 }
 
+func TestPagingSetsReachesEverySetOfAReusedName(t *testing.T) {
+	f := newFixture(t)
+
+	f.commit("world", f.tree(f.file("a.txt", "one")), false)
+	require.NoError(t, f.x.DeleteSet(f.ctx, "world", true))
+	_, err := f.x.Retire(f.ctx, f.clock)
+	require.NoError(t, err)
+
+	f.advance(time.Hour)
+	f.commit("world", f.tree(f.file("a.txt", "two")), false)
+	f.commit("zoo", f.tree(f.file("a.txt", "three")), false)
+
+	var got []string
+	q := index.SetQuery{Limit: 1}
+
+	for {
+		page, err := f.x.QuerySets(f.ctx, q)
+		require.NoError(t, err)
+
+		if len(page) == 0 {
+			break
+		}
+
+		got = append(got, page[0].Name+"/"+page[0].State)
+		q.After, q.AfterID = page[0].Name, page[0].ID
+	}
+
+	require.Equal(t, []string{"world/" + index.SetDeleted, "world/" + index.SetActive, "zoo/" + index.SetActive}, got)
+}
+
 func TestARebuildAfterADeletedSetsNameWasTakenAgainLeavesTheNewSetLive(t *testing.T) {
 	f := newFixture(t)
 

@@ -435,16 +435,22 @@ func (x *Index) GetSet(ctx context.Context, name string) (index.SetInfo, error) 
 func (x *Index) QuerySets(ctx context.Context, q index.SetQuery) ([]index.SetInfo, error) {
 	query := x.client.Set.Query().Where(setsPicked(q)...)
 
+	// the sets after the last one shown within its size
+	afterName := set.NameGT(q.After)
+	if q.AfterID != 0 {
+		afterName = set.Or(afterName, set.And(set.Name(q.After), set.IDGT(q.AfterID)))
+	}
+
 	switch {
 	case q.BySize:
-		query.Where(set.PhysicalSizeGT(0)).Order(ent.Desc(set.FieldPhysicalSize), ent.Asc(set.FieldName))
+		query.Where(set.PhysicalSizeGT(0)).Order(ent.Desc(set.FieldPhysicalSize), ent.Asc(set.FieldName), ent.Asc(set.FieldID))
 		if q.After != "" {
-			query.Where(set.Or(set.PhysicalSizeLT(q.AfterSize), set.And(set.PhysicalSize(q.AfterSize), set.NameGT(q.After))))
+			query.Where(set.Or(set.PhysicalSizeLT(q.AfterSize), set.And(set.PhysicalSize(q.AfterSize), afterName)))
 		}
 	default:
-		query.Order(ent.Asc(set.FieldName))
+		query.Order(ent.Asc(set.FieldName), ent.Asc(set.FieldID))
 		if q.After != "" {
-			query.Where(set.NameGT(q.After))
+			query.Where(afterName)
 		}
 	}
 
