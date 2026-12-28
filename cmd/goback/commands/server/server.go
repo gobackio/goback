@@ -58,6 +58,11 @@ var Command = cli.Command{
 			Name:  "plaintext-behind-proxy",
 			Usage: "serve plaintext behind a proxy that terminates TLS; do not expose this listener directly",
 		},
+		cli.IntFlag{
+			Name:  "trusted-proxy-hops",
+			Usage: "how many proxies in front of a plaintext listener append to X-Forwarded-For; 0 when none does",
+			Value: 1,
+		},
 		cli.DurationFlag{
 			Name:  "retire-interval",
 			Usage: "how often to tombstone retired commits whose trash window has ended; 0 disables",
@@ -105,6 +110,11 @@ func serverAction(c *cli.Context) {
 	ctx := common.Context(c)
 	repo := common.OpenRepo(c)
 
+	hops := 0
+	if c.Bool("plaintext-behind-proxy") {
+		hops = c.Int("trusted-proxy-hops")
+	}
+
 	listener, err := net.Listen("tcp", c.String("address"))
 	if err != nil {
 		common.Fatal(err)
@@ -120,6 +130,7 @@ func serverAction(c *cli.Context) {
 		AdminKey:             adminKey,
 		TLS:                  tlsConfig,
 		PlaintextBehindProxy: c.Bool("plaintext-behind-proxy"),
+		ProxyHops:            hops,
 		Schedule: maintenance.Schedule{
 			Sweep:    c.Duration("sweep-interval"),
 			Compact:  c.Duration("compact-interval"),

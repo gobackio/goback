@@ -50,7 +50,7 @@ func TestAnAddressThatFailsTooOftenIsRefusedUntilItsAllowanceReturns(t *testing.
 }
 
 func TestBehindAProxyTheForwardedAddressIsLimited(t *testing.T) {
-	limit := FailureLimit{Burst: 1, Every: time.Hour, Forwarded: true}
+	limit := FailureLimit{Burst: 1, Every: time.Hour, ProxyHops: 1}
 	authenticate := LimitFailures(SharedSecret("s3cret"), limit)
 
 	_, err := authenticate(callFrom("10.0.0.1", "guess", "203.0.113.9, 198.51.100.7"))
@@ -61,6 +61,28 @@ func TestBehindAProxyTheForwardedAddressIsLimited(t *testing.T) {
 
 	_, err = authenticate(callFrom("10.0.0.1", "s3cret", "198.51.100.8"))
 	require.NoError(t, err, "the proxy's other clients are not held back")
+}
+
+func TestBehindAProxyACallWithoutAClientAddressIsRefused(t *testing.T) {
+	authenticate := LimitFailures(SharedSecret("s3cret"), FailureLimit{Burst: 1, Every: time.Hour, ProxyHops: 1})
+
+	for _, forwarded := range [][]string{nil, {""}, {"unknown"}} {
+		_, err := authenticate(callFrom("10.0.0.1", "s3cret", forwarded...))
+		require.Equal(t, codes.PermissionDenied, status.Code(err), "%q", forwarded)
+	}
+}
+
+func TestBehindTwoProxiesTheAddressTheOuterOneAppendedIsLimited(t *testing.T) {
+	authenticate := LimitFailures(SharedSecret("s3cret"), FailureLimit{Burst: 1, Every: time.Hour, ProxyHops: 2})
+
+	_, err := authenticate(callFrom("10.0.0.1", "guess", "192.0.2.50, 203.0.113.9", "10.0.0.2"))
+	require.Equal(t, codes.Unauthenticated, status.Code(err))
+
+	_, err = authenticate(callFrom("10.0.0.1", "s3cret", "192.0.2.51, 203.0.113.9, 10.0.0.2"))
+	require.Equal(t, codes.ResourceExhausted, status.Code(err), "entries the client wrote itself don't change its address")
+
+	_, err = authenticate(callFrom("10.0.0.1", "s3cret", "10.0.0.2"))
+	require.Equal(t, codes.PermissionDenied, status.Code(err), "a call that came through one proxy")
 }
 
 func TestTheLimiterForgetsAddressesBeyondItsBound(t *testing.T) {

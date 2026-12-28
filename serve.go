@@ -79,6 +79,10 @@ type ServeOptions struct {
 	// terminates TLS.
 	TLS                  *tls.Config
 	PlaintextBehindProxy bool
+	// ProxyHops is how many proxies in front of a plaintext server append
+	// to X-Forwarded-For; calls that came through fewer are refused. Zero
+	// names callers by their own address, for a listener no proxy fronts.
+	ProxyHops int
 	// Schedule is how often each maintenance job runs, as is: a zero
 	// interval never runs its job. maintenance.DefaultSchedule is what
 	// goback server runs by default.
@@ -106,6 +110,10 @@ func (r *Repo) Serve(ctx context.Context, listener net.Listener, opts ServeOptio
 	var creds credentials.TransportCredentials
 
 	switch {
+	case opts.ProxyHops < 0:
+		return errors.New("a negative number of proxies")
+	case opts.ProxyHops > 0 && !opts.PlaintextBehindProxy:
+		return errors.New("proxy hops count only for plaintext behind a proxy")
 	case opts.TLS != nil && opts.PlaintextBehindProxy:
 		return errors.New("TLS and plaintext behind a proxy are exclusive")
 	case opts.TLS != nil:
@@ -139,7 +147,7 @@ func (r *Repo) Serve(ctx context.Context, listener net.Listener, opts ServeOptio
 	keys := auth.LimitFailures(auth.Keys(opts.Secret, opts.AdminKey), auth.FailureLimit{
 		Burst:     serveFailures,
 		Every:     serveFailureEvery,
-		Forwarded: opts.PlaintextBehindProxy,
+		ProxyHops: opts.ProxyHops,
 	})
 
 	srv := grpc.NewServer(

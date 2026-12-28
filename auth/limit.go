@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -20,10 +21,11 @@ import (
 type FailureLimit struct {
 	Burst int
 	Every time.Duration
-	// Forwarded names the peer by the last x-forwarded-for entry a call
-	// carries, which is the one a proxy in front appended, rather than by
-	// the proxy's own address.
-	Forwarded bool
+	// ProxyHops is how many proxies in front of the server append to a
+	// call's x-forwarded-for. The peer is then the address the outermost
+	// of them appended, the ProxyHops-th entry from the right, and a call
+	// without one is refused. Zero names the peer by its own address.
+	ProxyHops int
 }
 
 // ErrTooManyFailures is returned when a store refuses every call from the
@@ -81,7 +83,11 @@ func newLimiter(limit FailureLimit) *limiter {
 
 func (l *limiter) wrap(authenticate Authenticator) Authenticator {
 	return func(ctx context.Context) (context.Context, error) {
-		addr := l.address(ctx)
+		addr, err := l.address(ctx)
+		if err != nil {
+			return nil, err
+		}
+
 		if !l.allows(addr) {
 			return nil, LockoutStatus()
 		}
@@ -109,28 +115,44 @@ type allowance struct {
 	at   time.Time
 }
 
-func (l *limiter) address(ctx context.Context) string {
-	if l.limit.Forwarded {
-		md, _ := metadata.FromIncomingContext(ctx)
-		if forwarded := md.Get("x-forwarded-for"); len(forwarded) > 0 {
-			hops := strings.Split(forwarded[len(forwarded)-1], ",")
-			if last := strings.TrimSpace(hops[len(hops)-1]); last != "" {
-				return last
-			}
-		}
+func (l *limiter) address(ctx context.Context) (string, error) {
+	if l.limit.ProxyHops > 0 {
+		return forwardedFor(ctx, l.limit.ProxyHops)
 	}
 
 	p, ok := peer.FromContext(ctx)
 	if !ok || p.Addr == nil {
-		return ""
+		return "", nil
 	}
 
 	host, _, err := net.SplitHostPort(p.Addr.String())
 	if err != nil {
-		return p.Addr.String()
+		return p.Addr.String(), nil
 	}
 
-	return host
+	return host, nil
+}
+
+// forwardedFor is the hops-th x-forwarded-for entry of a call, counted from
+// the right.
+func forwardedFor(ctx context.Context, hops int) (string, error) {
+	md, _ := metadata.FromIncomingContext(ctx)
+
+	var entries []string
+	for _, header := range md.Get("x-forwarded-for") {
+		entries = append(entries, strings.Split(header, ",")...)
+	}
+
+	if len(entries) < hops {
+		return "", status.Errorf(codes.PermissionDenied, "the call came through fewer than %d proxies", hops)
+	}
+
+	addr, err := netip.ParseAddr(strings.TrimSpace(entries[len(entries)-hops]))
+	if err != nil {
+		return "", status.Errorf(codes.PermissionDenied, "the proxy forwarded no client address: %v", err)
+	}
+
+	return addr.Unmap().WithZone("").String(), nil
 }
 
 // refill brings a's failures up to date; l.mtx is held.
