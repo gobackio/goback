@@ -1267,6 +1267,12 @@ func (bfr *fileReader) getPart(ctx context.Context, index int, part *proto.FileP
 	return &proto.Blob{Data: data}, nil
 }
 
+// within is the most part index of the run decodes to: its blob holds
+// the part's bytes.
+func (bfr *fileReader) within(index int) int {
+	return int(bfr.parts[index].Length)
+}
+
 // stored fetches the stored object of part index of the run, through the
 // stream of the run's holder when the store streams parts.
 func (bfr *fileReader) stored(ctx context.Context, index int) (*proto.Object, error) {
@@ -1286,7 +1292,7 @@ func (bfr *fileReader) stored(ctx context.Context, index int) (*proto.Object, er
 		obj *proto.Object
 	)
 
-	err := bfr.streams.ReadParts(ctx, bfr.holder, skip, func(i int, streamed *proto.Object) error {
+	err := bfr.streams.ReadParts(ctx, bfr.holder, skip, bfr.within, func(i int, streamed *proto.Object) error {
 		if i != index {
 			return errors.Errorf("file %x streamed part %d, not %d", bfr.holder.GetHash(), i, index)
 		}

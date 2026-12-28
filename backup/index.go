@@ -132,8 +132,9 @@ type CommitGate interface {
 // is encrypted.
 type PartReader interface {
 	// ReadParts calls fn with every part of file whose index is not in
-	// skip, in any order and possibly from several goroutines at once.
-	ReadParts(ctx context.Context, file *proto.Ref, skip []int, fn func(index int, obj *proto.Object) error) error
+	// skip, in any order and possibly from several goroutines at once,
+	// refusing a part that decodes to more than within says for its index.
+	ReadParts(ctx context.Context, file *proto.Ref, skip []int, within func(index int) int, fn func(index int, obj *proto.Object) error) error
 }
 
 // MaxFilesPerRead is the most files one ReadFiles call names.

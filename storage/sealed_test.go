@@ -80,7 +80,7 @@ func TestRemoteSealed(t *testing.T) {
 		}
 
 		var got *proto.Object
-		err := client.ReadParts(ctx, file.Ref(), nil, func(_ int, obj *proto.Object) error {
+		err := client.ReadParts(ctx, file.Ref(), nil, anyBlob, func(_ int, obj *proto.Object) error {
 			got = obj
 			return nil
 		})

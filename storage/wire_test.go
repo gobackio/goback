@@ -200,7 +200,7 @@ func TestTheStoreKeepsTheBytesItReceivedInsteadOfCompressingAgain(t *testing.T) 
 	require.NoError(t, client.Put(ctx, file))
 
 	var got *proto.Object
-	require.NoError(t, client.ReadParts(ctx, file.Ref(), nil, func(_ int, obj *proto.Object) error {
+	require.NoError(t, client.ReadParts(ctx, file.Ref(), nil, anyBlob, func(_ int, obj *proto.Object) error {
 		got = obj
 		return nil
 	}))

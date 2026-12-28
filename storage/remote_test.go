@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -384,7 +385,7 @@ func TestRemoteReadFileStreamsParts(t *testing.T) {
 	require.NoError(t, client.Put(ctx, file))
 
 	var got []string
-	err := client.ReadParts(ctx, file.Ref(), []int{1}, func(i int, obj *proto.Object) error {
+	err := client.ReadParts(ctx, file.Ref(), []int{1}, anyBlob, func(i int, obj *proto.Object) error {
 		got = append(got, fmt.Sprintf("%d:%s", i, obj.GetBlob().GetData()))
 		return nil
 	})
@@ -392,10 +393,10 @@ func TestRemoteReadFileStreamsParts(t *testing.T) {
 	require.Equal(t, []string{"0:one", "2:three"}, got)
 
 	// any agent of the store may stream a referenced file
-	require.NoError(t, dial("node-2").ReadParts(ctx, file.Ref(), nil, func(int, *proto.Object) error { return nil }))
+	require.NoError(t, dial("node-2").ReadParts(ctx, file.Ref(), nil, anyBlob, func(int, *proto.Object) error { return nil }))
 
 	index.unreference(file.Ref())
-	require.ErrorIs(t, client.ReadParts(ctx, file.Ref(), nil, func(int, *proto.Object) error { return nil }), backup.ErrNotFound)
+	require.ErrorIs(t, client.ReadParts(ctx, file.Ref(), nil, anyBlob, func(int, *proto.Object) error { return nil }), backup.ErrNotFound)
 
 	// the trimmed calls are gone from the client
 	require.ErrorIs(t, client.Delete(ctx, file.Ref()), backup.ErrNotImplemented)
@@ -420,7 +421,7 @@ func TestAHoleIsStoredAndRestoredWithoutData(t *testing.T) {
 	require.NoError(t, client.Put(ctx, file))
 
 	var got []int
-	require.NoError(t, client.ReadParts(ctx, file.Ref(), nil, func(i int, _ *proto.Object) error {
+	require.NoError(t, client.ReadParts(ctx, file.Ref(), nil, anyBlob, func(i int, _ *proto.Object) error {
 		got = append(got, i)
 		return nil
 	}))
@@ -529,7 +530,7 @@ func TestRemoteReadsOverQuotaFailAsQuotaExceeded(t *testing.T) {
 	require.ErrorIs(t, err, backup.ErrQuotaExceeded)
 	_, err = client.GetTree(ctx, file.Ref(), 1)
 	require.ErrorIs(t, err, backup.ErrQuotaExceeded)
-	require.ErrorIs(t, client.ReadParts(ctx, file.Ref(), nil, func(int, *proto.Object) error { return nil }), backup.ErrQuotaExceeded)
+	require.ErrorIs(t, client.ReadParts(ctx, file.Ref(), nil, anyBlob, func(int, *proto.Object) error { return nil }), backup.ErrQuotaExceeded)
 }
 
 func TestRemoteBeginCommit(t *testing.T) {
@@ -1133,5 +1134,24 @@ func TestALocationLongerThanItsBodyFailsToRead(t *testing.T) {
 		Location: &proto.Location{Url: server.URL, Length: 12},
 		Records:  []*proto.LocatedRecord{{Offset: math.MaxInt64 - 2, Length: 10}},
 	}
-	require.Error(t, client.fetchRun(context.Background(), run, func(*proto.LocatedRecord, *proto.Object) error { return nil }))
+	require.Error(t, client.fetchRun(context.Background(), run, nil, func(*proto.LocatedRecord, *proto.Object) error { return nil }))
+}
+
+// anyBlob lets a part decode to as much as any blob may.
+func anyBlob(int) int { return proto.MaxDecoded }
+
+func TestARemotePartDecodingToMoreThanItsLimitIsRefused(t *testing.T) {
+	_, dial := startServer(t)
+	ctx := context.Background()
+	client := dial("node-1")
+
+	blob := proto.NewObject(&proto.Blob{Data: bytes.Repeat([]byte("x"), 1000)})
+	require.NoError(t, client.Put(ctx, blob))
+
+	file := proto.NewObject(&proto.File{Parts: []*proto.FilePart{{Offset: 0, Length: 1000, Ref: blob.Ref()}}})
+	require.NoError(t, client.Put(ctx, file))
+
+	none := func(int, *proto.Object) error { return nil }
+	require.Error(t, client.ReadParts(ctx, file.Ref(), nil, func(int) int { return 100 }, none))
+	require.NoError(t, client.ReadParts(ctx, file.Ref(), nil, func(int) int { return 2000 }, none))
 }

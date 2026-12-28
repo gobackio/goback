@@ -1499,7 +1499,7 @@ func (r *Restorer) stream(ctx context.Context, parts PartReader, dst target, rea
 		}
 
 		grp.Go(func() error {
-			return parts.ReadParts(gctx, ref, skip, func(i int, obj *proto.Object) error {
+			return parts.ReadParts(gctx, ref, skip, reader.within, func(i int, obj *proto.Object) error {
 				if s, ok := stripe[i]; !ok || s != j {
 					return errors.Errorf("file %x: unrequested part %d", ref.Hash, i)
 				}

@@ -274,3 +274,25 @@ func TestReadingMoreThanAStreamHoldsFails(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, read, exactAhead+10)
 }
+
+func TestARecordDecodingToMoreThanItsLimitIsRefused(t *testing.T) {
+	ctx := context.Background()
+	store, settle := locatable(t)
+
+	blob := proto.NewObject(&proto.Blob{Data: bytes.Repeat([]byte("x"), 1000)})
+	require.NoError(t, store.Put(ctx, blob))
+	store = settle()
+
+	runs, err := store.LocateRecords(ctx, []*proto.Ref{blob.Ref()})
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+
+	record := fetch(t, runs[0].GetLocation())
+
+	_, err = DecodeRecordWithin(record, nil, 100)
+	require.Error(t, err)
+
+	object, err := DecodeRecordWithin(record, nil, 2000)
+	require.NoError(t, err)
+	require.True(t, object.Ref().Equal(blob.Ref()))
+}

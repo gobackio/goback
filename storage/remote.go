@@ -362,7 +362,7 @@ func (r *Client) GetTree(ctx context.Context, ref *proto.Ref, maxDepth uint32) (
 		}
 
 		for _, run := range resp.GetRuns() {
-			runs.Go(func() error { return r.fetchRun(rctx, run, keep) })
+			runs.Go(func() error { return r.fetchRun(rctx, run, nil, keep) })
 		}
 
 		return rctx.Err()
@@ -994,7 +994,7 @@ func readLength(body io.Reader, n int64) ([]byte, error) {
 // fetchRun follows a run once the client fetches fewer than runFetchers,
 // and hands fn each object its body holds with its record, reading the
 // body one record at a time.
-func (r *Client) fetchRun(ctx context.Context, run *proto.LocatedRun, fn func(*proto.LocatedRecord, *proto.Object) error) error {
+func (r *Client) fetchRun(ctx context.Context, run *proto.LocatedRun, within func(index int) int, fn func(*proto.LocatedRecord, *proto.Object) error) error {
 	if r.fetching != nil {
 		if err := r.fetching.Acquire(ctx, 1); err != nil {
 			return err
@@ -1037,7 +1037,12 @@ func (r *Client) fetchRun(ctx context.Context, run *proto.LocatedRun, fn func(*p
 
 		previous = next
 
-		object, err := pack.DecodeRecord(record, location.GetAtRestKey())
+		limit := proto.MaxDecoded
+		if within != nil {
+			limit = within(int(next.Index))
+		}
+
+		object, err := pack.DecodeRecordWithin(record, location.GetAtRestKey(), limit)
 		if err != nil {
 			return fmt.Errorf("decoding record %d from its run: %w", next.Index, err)
 		}
@@ -1139,7 +1144,7 @@ func (r *Client) BeginCommit(ctx context.Context, set string) (*backup.CommitGra
 const runFetchers = 256
 
 // ReadParts implements backup.PartReader through the ReadFile stream.
-func (r *Client) ReadParts(ctx context.Context, file *proto.Ref, skip []int, fn func(int, *proto.Object) error) error {
+func (r *Client) ReadParts(ctx context.Context, file *proto.Ref, skip []int, within func(int) int, fn func(int, *proto.Object) error) error {
 	ctx, cancel := context.WithCancel(r.outgoing(ctx))
 	defer cancel()
 
@@ -1157,7 +1162,7 @@ func (r *Client) ReadParts(ctx context.Context, file *proto.Ref, skip []int, fn 
 
 	err = receive(stream, func(resp *proto.ReadFileResponse) error {
 		if len(resp.GetRuns()) == 0 {
-			obj, err := resp.GetObject().Object()
+			obj, err := resp.GetObject().ObjectWithin(within(int(resp.Index)))
 			if err != nil {
 				return fmt.Errorf("part %d of file %x: %w", resp.Index, file.GetHash(), err)
 			}
@@ -1167,7 +1172,7 @@ func (r *Client) ReadParts(ctx context.Context, file *proto.Ref, skip []int, fn 
 
 		for _, run := range resp.GetRuns() {
 			runs.Go(func() error {
-				return r.fetchRun(rctx, run, func(record *proto.LocatedRecord, obj *proto.Object) error {
+				return r.fetchRun(rctx, run, within, func(record *proto.LocatedRecord, obj *proto.Object) error {
 					return fn(int(record.Index), obj)
 				})
 			})
@@ -1213,7 +1218,7 @@ func (r *Client) ReadFiles(ctx context.Context, files []backup.FileRead, objects
 		case len(resp.GetRuns()) > 0:
 			for _, run := range resp.GetRuns() {
 				runs.Go(func() error {
-					return r.fetchRun(rctx, run, func(record *proto.LocatedRecord, obj *proto.Object) error {
+					return r.fetchRun(rctx, run, nil, func(record *proto.LocatedRecord, obj *proto.Object) error {
 						return part(int(record.File), int(record.Index), obj)
 					})
 				})

@@ -177,3 +177,57 @@ func TestASplitFileDeeperThanTheBoundIsRefused(t *testing.T) {
 	_, err = FileParts(context.Background(), store, file.GetFile())
 	require.NoError(t, err)
 }
+
+// withinStore is a store that streams parts, recording the limit each
+// was asked within.
+type withinStore struct {
+	*memStore
+	limits []int
+}
+
+func (w *withinStore) ReadParts(ctx context.Context, file *proto.Ref, skip []int, within func(int) int, fn func(int, *proto.Object) error) error {
+	obj, err := w.Get(ctx, file)
+	if err != nil {
+		return err
+	}
+
+	for i, part := range obj.GetFile().GetParts() {
+		if slices.Contains(skip, i) {
+			continue
+		}
+
+		w.limits = append(w.limits, within(i))
+
+		blob, err := w.Get(ctx, part.Ref)
+		if err != nil {
+			return err
+		}
+
+		if err := fn(i, blob); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func TestAReadFetchesEachBlobWithinItsPartsLength(t *testing.T) {
+	ctx := context.Background()
+	store := &withinStore{memStore: newMemStore()}
+
+	blob := proto.NewObject(&proto.Blob{Data: bytes.Repeat([]byte("x"), 1000)})
+	require.NoError(t, store.Put(ctx, blob))
+
+	file := proto.NewObject(&proto.File{Parts: []*proto.FilePart{{Offset: 0, Length: 1000, Ref: blob.Ref()}}})
+	require.NoError(t, store.Put(ctx, file))
+
+	r, err := NewBackupReader(store).ReadFile(ctx, file.Ref())
+	require.NoError(t, err)
+
+	_, err = io.Copy(io.Discard, r)
+	require.NoError(t, err)
+
+	encoded, err := blob.Canonical()
+	require.NoError(t, err)
+	require.Equal(t, []int{len(encoded)}, store.limits, "a blob decodes to exactly its part's length")
+}

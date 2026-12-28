@@ -480,7 +480,7 @@ func (s *streamingStore) Get(ctx context.Context, ref *proto.Ref) (*proto.Object
 	return obj, err
 }
 
-func (s *streamingStore) ReadParts(ctx context.Context, file *proto.Ref, skip []int, fn func(int, *proto.Object) error) error {
+func (s *streamingStore) ReadParts(ctx context.Context, file *proto.Ref, skip []int, _ func(int) int, fn func(int, *proto.Object) error) error {
 	obj, err := s.memStore.Get(ctx, file)
 	if err != nil {
 		return err

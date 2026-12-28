@@ -92,10 +92,10 @@ func TestARestoreKeepsTheRestoreCommandsSettingsOutOfTheDataDirectory(t *testing
 	env := map[string]string{"GOBACK_PASSPHRASE": `0123 "it's" $HOME \n!` + "`x`\nline", "GOBACK_STORAGE": "goback://s3cr3t@backup:7000"}
 	dir := filepath.Join(t.TempDir(), "data")
 	r := &Restore{
-		Objects:        f.index,
-		Latest:         func(ctx context.Context, set string) (*proto.Ref, error) { return f.index.LatestCommit(ctx, set) },
-		BaseSet:        "db-base",
-		WALSet:         "db-wal",
+		Objects:            f.index,
+		Latest:             func(ctx context.Context, set string) (*proto.Ref, error) { return f.index.LatestCommit(ctx, set) },
+		BaseSet:            "db-base",
+		WALSet:             "db-wal",
 		RestoreCommand:     func(*proto.Ref) string { return "goback postgres wal-get %f %p" },
 		Env:                env,
 		RecoveryEndCommand: "goback postgres wal-done",
@@ -397,7 +397,7 @@ func (s streamingStore) Get(ctx context.Context, ref *proto.Ref) (*proto.Object,
 	return obj, err
 }
 
-func (s streamingStore) ReadParts(ctx context.Context, file *proto.Ref, skip []int, fn func(int, *proto.Object) error) error {
+func (s streamingStore) ReadParts(ctx context.Context, file *proto.Ref, skip []int, _ func(int) int, fn func(int, *proto.Object) error) error {
 	obj, err := s.ObjectStore.Get(ctx, file)
 	if err != nil {
 		return err

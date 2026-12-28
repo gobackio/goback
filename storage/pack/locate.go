@@ -272,28 +272,65 @@ func (ps *PackStorage) signRun(ctx context.Context, signer RangeSigner, a *archi
 // DecodeRecord turns the body a Location yields back into its object,
 // opening it with the location's at-rest key when it is sealed.
 func DecodeRecord(record []byte, atRestKey []byte) (*proto.Object, error) {
-	headerBytes, sealed, err := splitRecord(record)
+	header, stored, err := openRecord(record, atRestKey)
 	if err != nil {
 		return nil, err
 	}
 
-	header, err := proto.NewObjectHeaderFromBytes(headerBytes)
+	return proto.ObjectFromStored(header, stored)
+}
+
+// DecodeRecordWithin is DecodeRecord for an object that decodes to at most
+// limit bytes, refusing one that takes more without decoding past limit.
+func DecodeRecordWithin(record []byte, atRestKey []byte, limit int) (*proto.Object, error) {
+	header, stored, err := openRecord(record, atRestKey)
 	if err != nil {
 		return nil, err
+	}
+
+	if err := proto.VerifyStored(header, stored); err != nil {
+		return nil, err
+	}
+
+	as := &proto.Stored{Type: header.Type, Data: stored, Compression: header.Compression, Encryption: header.Encryption, KeyId: header.KeyId}
+
+	object, err := as.ObjectWithin(limit)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := object.Verify(header.Ref); err != nil {
+		return nil, err
+	}
+
+	return object, nil
+}
+
+// openRecord is the header of record and the stored object it holds,
+// opened with atRestKey when the archive is sealed at rest.
+func openRecord(record []byte, atRestKey []byte) (*proto.ObjectHeader, []byte, error) {
+	headerBytes, sealed, err := splitRecord(record)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	header, err := proto.NewObjectHeaderFromBytes(headerBytes)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	var key *archiveKey
 	if len(atRestKey) != 0 {
 		key, err = parseArchiveKey(atRestKey)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
 	stored, err := openAtRest(key, header, sealed)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	return proto.ObjectFromStored(header, stored)
+	return header, stored, nil
 }
