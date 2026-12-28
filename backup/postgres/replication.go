@@ -361,11 +361,15 @@ func encodeStatus(write, flush uint64, now time.Time, reply bool) []byte {
 // postgresEpochMicros is 2000-01-01 in microseconds since the Unix epoch.
 const postgresEpochMicros = 946684800 * 1000000
 
+// undefinedFile is the SQLSTATE of a file the server does not have.
+const undefinedFile = "58P01"
+
 // isRemovedWAL reports whether err is the server saying it no longer has
-// the WAL asked for.
+// the WAL asked for: a missing file while it streams, whatever language
+// its messages are in.
 func isRemovedWAL(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && strings.Contains(pgErr.Message, "has already been removed")
+	return errors.As(err, &pgErr) && (pgErr.Code == undefinedFile || strings.Contains(pgErr.Message, "has already been removed"))
 }
 
 // put writes a whole file into the spool under name.
