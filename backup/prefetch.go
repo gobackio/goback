@@ -23,22 +23,46 @@ type prefetch[T any] struct {
 	size    func(int) int64
 	next    int
 	to      int
+	// scheduled is closed once no item waits for room
+	scheduled chan struct{}
 }
 
 func newPrefetch[T any](ctx context.Context, from, to int, size func(int) int64, fetch func(context.Context, int) T) *prefetch[T] {
+	return startPrefetch(ctx, make(chan struct{}, readWindow), semaphore.NewWeighted(readWindowBytes), nil, from, to, size, fetch)
+}
+
+// then is a prefetch of other items that shares p's window, taking room
+// in it once p has every item of its own in flight; its items are taken
+// after p's.
+func (p *prefetch[T]) then(ctx context.Context, from, to int, size func(int) int64, fetch func(context.Context, int) T) *prefetch[T] {
+	return startPrefetch(ctx, p.window, p.bytes, p.scheduled, from, to, size, fetch)
+}
+
+func startPrefetch[T any](ctx context.Context, window chan struct{}, bytes *semaphore.Weighted, after <-chan struct{}, from, to int, size func(int) int64, fetch func(context.Context, int) T) *prefetch[T] {
 	ctx, cancel := context.WithCancel(ctx)
 
 	p := &prefetch[T]{
 		ctx: ctx, cancel: cancel,
-		fetched: make(chan chan T, readWindow),
-		window:  make(chan struct{}, readWindow),
-		bytes:   semaphore.NewWeighted(readWindowBytes),
-		size:    size,
-		next:    from,
-		to:      to,
+		fetched:   make(chan chan T, readWindow),
+		window:    window,
+		bytes:     bytes,
+		size:      size,
+		next:      from,
+		to:        to,
+		scheduled: make(chan struct{}),
 	}
 
 	go func() {
+		defer close(p.scheduled)
+
+		if after != nil {
+			select {
+			case <-after:
+			case <-ctx.Done():
+				return
+			}
+		}
+
 		for i := from; i < to; i++ {
 			select {
 			case p.window <- struct{}{}:

@@ -295,8 +295,12 @@ func (g *group) plan(writes *errgroup.Group, m *member, obj *proto.Object) error
 		return errors.Errorf("object %x is not a file", m.file.Ref.GetHash())
 	}
 
+	if len(obj.GetFile().GetSplits()) > 0 {
+		return errors.Errorf("file %x is split and read on its own", m.file.Ref.GetHash())
+	}
+
 	reader := newFileReader(m.ctx, r.Store, obj.GetFile(), r.Key)
-	if err := loadParts(m.ctx, reader); err != nil {
+	if _, err := reader.ownRun(); err != nil {
 		return err
 	}
 
@@ -327,7 +331,7 @@ func (g *group) plan(writes *errgroup.Group, m *member, obj *proto.Object) error
 				}
 
 				if err == nil {
-					r.recordWhole(path, reader, m.file.Ref)
+					err = r.recordWhole(m.ctx, path, reader, m.file.Ref)
 				}
 
 				return g.finish(m, OutcomeUnchanged, err)
@@ -571,9 +575,7 @@ func (r *Restorer) writeWhole(ctx context.Context, path string, stat *proto.File
 		return err
 	}
 
-	r.recordWhole(path, reader, ref)
-
-	return nil
+	return r.recordWhole(ctx, path, reader, ref)
 }
 
 // writeSparse writes buf into tmp, leaving a hole for each part that is

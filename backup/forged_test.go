@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -91,7 +93,56 @@ func TestReadingASplitFileHoldsOneRunOfItsPartsAtATime(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(length), n)
 	require.Equal(t, bytes.Repeat([]byte("x"), int(length)), out.Bytes())
-	require.Nil(t, r.(*fileReader).all, "the reader never gathers every part")
+	require.Len(t, r.(*fileReader).parts, 1, "the reader holds one run of parts")
+}
+
+// firstBlobStore counts the file objects read from it, and how many of
+// them were read before the first blob.
+type firstBlobStore struct {
+	*memStore
+	files, before atomic.Int64
+}
+
+func (s *firstBlobStore) Get(ctx context.Context, ref *proto.Ref) (*proto.Object, error) {
+	obj, err := s.memStore.Get(ctx, ref)
+
+	switch {
+	case obj.GetFile() != nil:
+		s.files.Add(1)
+	case obj.GetBlob() != nil:
+		s.before.CompareAndSwap(0, s.files.Load())
+	}
+
+	return obj, err
+}
+
+func TestRestoringASplitFileHoldsOneRunOfItsPartsAtATime(t *testing.T) {
+	ctx := context.Background()
+
+	for name, fsys := range map[string]WriteFS{"in place": nil, "front to back": frontToBack{LocalFS{}}} {
+		t.Run(name, func(t *testing.T) {
+			store := &firstBlobStore{memStore: newMemStore()}
+			file, length := repeated(t, store.memStore, 64, 3)
+			want := bytes.Repeat([]byte("x"), int(length))
+			path := filepath.Join(t.TempDir(), "disk.img")
+
+			var got []byte
+			if fsys == nil {
+				var err error
+				got, err = (&Restorer{Store: store}).ReadFile(ctx, statFor(want), file.Ref())
+				require.NoError(t, err)
+			} else {
+				_, err := (&Restorer{Store: store, FS: fsys}).RestoreFile(ctx, path, statFor(want), file.Ref())
+				require.NoError(t, err)
+
+				got, err = os.ReadFile(path)
+				require.NoError(t, err)
+			}
+
+			require.True(t, bytes.Equal(want, got))
+			require.Less(t, store.before.Load(), store.files.Load(), "the first part is written before the last file object is read")
+		})
+	}
 }
 
 // countedGets is a store that counts the objects read from it.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"iter"
 	"math"
 	"slices"
 	"sort"
@@ -824,13 +825,6 @@ const maxSplitDepth = 8
 // splitBatch is how many sub-file objects a walk reads at once.
 const splitBatch = 16
 
-// holder is a file object that holds parts directly, the first of them at
-// index first of the parts it is listed with.
-type holder struct {
-	ref   *proto.Ref
-	first int
-}
-
 // fileRun is the parts one file object holds, where they sit in the file.
 type fileRun struct {
 	ref   *proto.Ref
@@ -1062,16 +1056,11 @@ type fileReader struct {
 	ref     *proto.Ref
 	file    *proto.File
 	key     *storekey.Key
-	// all is every part, once something needed them all, and allHeld the
-	// file objects holding them
-	all     []*proto.FilePart
-	allHeld []holder
 	inline  []byte
-	// parts is the run of parts a read is in: one sub-file object's of a
-	// measured split file, all of them otherwise; held are the file
-	// objects holding them
+	// parts is the run of parts a read is in, the parts of the file object
+	// holder: one sub-file object's of a split file, all of them otherwise
 	parts     []*proto.FilePart
-	held      []holder
+	holder    *proto.Ref
 	partIndex int
 	blob      *proto.Object
 	offset    int64
@@ -1085,7 +1074,7 @@ func (bfr *fileReader) search(index int) bool {
 	return bfr.offset <= int64(part.Offset+part.Length-1)
 }
 
-// size is the file's length, known once measure or getFileParts ran.
+// size is the file's length, known once measure ran.
 func (bfr *fileReader) size() int64 {
 	return bfr.total
 }
@@ -1104,7 +1093,7 @@ func (bfr *fileReader) measure(ctx context.Context) error {
 	}
 
 	if len(bfr.file.GetSplits()) == 0 {
-		_, err := bfr.getFileParts(ctx)
+		_, err := bfr.ownRun()
 		return err
 	}
 
@@ -1140,12 +1129,12 @@ func (bfr *fileReader) locate(ctx context.Context) error {
 	bfr.blob = nil
 
 	if !runHolds(bfr.parts, bfr.offset) {
-		parts, held, err := bfr.partsAt(ctx, uint64(bfr.offset))
+		parts, holder, err := bfr.partsAt(ctx, uint64(bfr.offset))
 		if err != nil {
 			return err
 		}
 
-		bfr.parts, bfr.held = parts, held
+		bfr.parts, bfr.holder = parts, holder
 	}
 
 	bfr.partIndex = sort.Search(len(bfr.parts), bfr.search)
@@ -1167,10 +1156,10 @@ func runHolds(parts []*proto.FilePart, offset int64) bool {
 	return offset >= int64(parts[0].Offset) && offset < int64(last.Offset+last.Length)
 }
 
-func (bfr *fileReader) partsAt(ctx context.Context, offset uint64) ([]*proto.FilePart, []holder, error) {
+func (bfr *fileReader) partsAt(ctx context.Context, offset uint64) ([]*proto.FilePart, *proto.Ref, error) {
 	if len(bfr.file.GetSplits()) == 0 {
-		parts, err := bfr.getFileParts(ctx)
-		return parts, bfr.allHeld, err
+		parts, err := bfr.ownRun()
+		return parts, bfr.ref, err
 	}
 
 	if bfr.file.GetSplitDepth() == 0 {
@@ -1210,23 +1199,23 @@ func (bfr *fileReader) partsAt(ctx context.Context, offset uint64) ([]*proto.Fil
 		return nil, nil, errors.Errorf("a split of file %x does not hold the length recorded for it", bfr.fileRef())
 	}
 
-	return rebased(file.GetParts(), int64(start)), []holder{{ref: ref}}, nil
+	return rebased(file.GetParts(), int64(start)), ref, nil
 }
 
 // unmeasuredPartsAt is partsAt for a split file that records no lengths,
 // walking its runs up to the one holding offset.
-func (bfr *fileReader) unmeasuredPartsAt(ctx context.Context, offset uint64) ([]*proto.FilePart, []holder, error) {
+func (bfr *fileReader) unmeasuredPartsAt(ctx context.Context, offset uint64) ([]*proto.FilePart, *proto.Ref, error) {
 	var found *fileRun
 
 	err := walkRuns(ctx, bfr.store, bfr.ref, bfr.file, false, func(run fileRun) error {
 		if runHolds(run.parts, int64(offset)) {
 			found = &run
-			return errRunFound
+			return errWalkStopped
 		}
 
 		return nil
 	})
-	if err != nil && !errors.Is(err, errRunFound) {
+	if err != nil && !errors.Is(err, errWalkStopped) {
 		return nil, nil, err
 	}
 
@@ -1234,10 +1223,10 @@ func (bfr *fileReader) unmeasuredPartsAt(ctx context.Context, offset uint64) ([]
 		return nil, nil, errors.Errorf("no part of file %x holds offset %d", bfr.fileRef(), offset)
 	}
 
-	return found.parts, []holder{{ref: found.ref}}, nil
+	return found.parts, found.ref, nil
 }
 
-var errRunFound = errors.New("run found")
+var errWalkStopped = errors.New("walk stopped")
 
 type partResponse struct {
 	index int
@@ -1279,24 +1268,15 @@ func (bfr *fileReader) getPart(ctx context.Context, index int, part *proto.FileP
 }
 
 // stored fetches the stored object of part index of the run, through the
-// stream of the file object holding it when the store streams parts.
+// stream of the run's holder when the store streams parts.
 func (bfr *fileReader) stored(ctx context.Context, index int) (*proto.Object, error) {
 	if bfr.streams == nil {
 		return bfr.store.Get(ctx, bfr.parts[index].Ref)
 	}
 
-	k := sort.Search(len(bfr.held), func(k int) bool { return bfr.held[k].first > index }) - 1
-	in, end := bfr.held[k], len(bfr.parts)
-
-	if k+1 < len(bfr.held) {
-		end = bfr.held[k+1].first
-	}
-
-	want := index - in.first
-
-	skip := make([]int, 0, end-in.first-1)
-	for i := range end - in.first {
-		if i != want {
+	skip := make([]int, 0, len(bfr.parts)-1)
+	for i := range bfr.parts {
+		if i != index {
 			skip = append(skip, i)
 		}
 	}
@@ -1306,9 +1286,9 @@ func (bfr *fileReader) stored(ctx context.Context, index int) (*proto.Object, er
 		obj *proto.Object
 	)
 
-	err := bfr.streams.ReadParts(ctx, in.ref, skip, func(i int, streamed *proto.Object) error {
-		if i != want {
-			return errors.Errorf("file %x streamed part %d, not %d", in.ref.Hash, i, want)
+	err := bfr.streams.ReadParts(ctx, bfr.holder, skip, func(i int, streamed *proto.Object) error {
+		if i != index {
+			return errors.Errorf("file %x streamed part %d, not %d", bfr.holder.GetHash(), i, index)
 		}
 
 		mtx.Lock()
@@ -1322,7 +1302,7 @@ func (bfr *fileReader) stored(ctx context.Context, index int) (*proto.Object, er
 	}
 
 	if obj == nil {
-		return nil, errors.Wrapf(ErrNotFound, "file %x streamed no part %d", in.ref.Hash, want)
+		return nil, errors.Wrapf(ErrNotFound, "file %x streamed no part %d", bfr.holder.GetHash(), index)
 	}
 
 	return obj, nil
@@ -1364,14 +1344,14 @@ func (bfr *fileReader) openPart(index int, part *proto.FilePart, obj *proto.Obje
 	return data, nil
 }
 
-// getFileParts loads every part of the file and makes them the run reads
-// work through.
-func (bfr *fileReader) getFileParts(ctx context.Context) ([]*proto.FilePart, error) {
-	if bfr.all != nil {
-		return bfr.all, nil
+// ownRun makes the parts an unsplit file holds itself, its inline content
+// as one part, the run reads work through.
+func (bfr *fileReader) ownRun() ([]*proto.FilePart, error) {
+	if bfr.parts != nil {
+		return bfr.parts, nil
 	}
 
-	parts, held, err := bfr.loadParts(ctx)
+	parts, err := bfr.unsplitParts()
 	if err != nil {
 		return nil, err
 	}
@@ -1381,27 +1361,21 @@ func (bfr *fileReader) getFileParts(ctx context.Context) ([]*proto.FilePart, err
 		return nil, errors.Errorf("the parts of file %x do not run back to back over its length", bfr.fileRef())
 	}
 
-	bfr.all, bfr.allHeld = parts, held
-	bfr.parts, bfr.held = parts, held
+	bfr.parts, bfr.holder = parts, bfr.ref
 	bfr.partIndex = 0
 	bfr.blob = nil
-	bfr.total = 0
-
-	if len(parts) > 0 {
-		last := parts[len(parts)-1]
-		bfr.total = int64(last.Offset + last.Length)
-	}
+	bfr.total = int64(end)
 
 	return parts, nil
 }
 
 // contiguous returns where parts end and whether they run back to back
-// from 0.
+// from 0 within a file's size.
 func contiguous(parts []*proto.FilePart) (uint64, bool) {
 	var end uint64
 
 	for _, part := range parts {
-		if part.GetOffset() != end {
+		if part.GetOffset() != end || part.Size() > math.MaxInt64-end {
 			return end, false
 		}
 
@@ -1420,73 +1394,76 @@ func sum(lengths []uint64) uint64 {
 	return total
 }
 
-func (bfr *fileReader) loadParts(ctx context.Context) ([]*proto.FilePart, []holder, error) {
-	whole := []holder{{ref: bfr.ref}}
-
+func (bfr *fileReader) unsplitParts() ([]*proto.FilePart, error) {
 	switch {
 	case len(bfr.file.Inline) > 0:
 		bfr.inline = bfr.file.Inline
 
 		if bfr.file.InlineEncryption == proto.Encryption_SEALED {
 			if bfr.key == nil {
-				return nil, nil, errors.Wrapf(storekey.ErrNoKey, "inline content of file %x", bfr.fileRef())
+				return nil, errors.Wrapf(storekey.ErrNoKey, "inline content of file %x", bfr.fileRef())
 			}
 
 			inline, err := bfr.key.OpenInline(bfr.file.Inline)
 			if err != nil {
-				return nil, nil, errors.Wrapf(err, "inline content of file %x", bfr.fileRef())
+				return nil, errors.Wrapf(err, "inline content of file %x", bfr.fileRef())
 			}
 
 			bfr.inline = inline
 		}
 
-		return []*proto.FilePart{{Offset: 0, Length: uint64(len(bfr.inline))}}, whole, nil
-	case len(bfr.file.Splits) > 0:
-		var (
-			parts []*proto.FilePart
-			held  []holder
-		)
+		return []*proto.FilePart{{Offset: 0, Length: uint64(len(bfr.inline))}}, nil
+	case bfr.file.Parts != nil:
+		return ownParts(bfr.file)
+	default:
+		return []*proto.FilePart{}, nil
+	}
+}
 
-		err := walkRuns(ctx, bfr.store, bfr.ref, bfr.file, false, func(run fileRun) error {
-			held = append(held, holder{ref: run.ref, first: len(parts)})
-			parts = append(parts, run.parts...)
+// runs makes each run of the file in turn, from the one holding offset
+// from, the run the reader works through and yields its parts; a walk that
+// fails yields its error last.
+func (bfr *fileReader) runs(ctx context.Context, from uint64) iter.Seq2[[]*proto.FilePart, error] {
+	return func(yield func([]*proto.FilePart, error) bool) {
+		if len(bfr.file.GetSplits()) == 0 {
+			yield(bfr.ownRun())
+			return
+		}
+
+		err := walkRunsFrom(ctx, bfr.store, bfr.ref, bfr.file, false, from, func(run fileRun) error {
+			bfr.parts, bfr.holder, bfr.partIndex, bfr.blob = run.parts, run.ref, 0, nil
+
+			if !yield(run.parts, nil) {
+				return errWalkStopped
+			}
 
 			return nil
 		})
-
-		return parts, held, err
-	case bfr.file.Parts != nil:
-		parts, err := ownParts(bfr.file)
-		return parts, whole, err
-	default:
-		return []*proto.FilePart{}, whole, nil
+		if err != nil && !errors.Is(err, errWalkStopped) {
+			yield(nil, err)
+		}
 	}
 }
 
 // WriteTo streams the file from the read offset on, holding one file
 // object's run of parts at a time.
 func (bfr *fileReader) WriteTo(writer io.Writer) (int64, error) {
-	if len(bfr.file.GetSplits()) == 0 {
-		parts, err := bfr.getFileParts(bfr.ctx)
-		if err != nil {
-			return 0, err
-		}
-
-		return bfr.writeRun(writer, parts)
-	}
-
 	var written int64
 
-	err := walkRunsFrom(bfr.ctx, bfr.store, bfr.ref, bfr.file, false, uint64(bfr.offset), func(run fileRun) error {
-		bfr.parts, bfr.held, bfr.partIndex = run.parts, []holder{{ref: run.ref}}, 0
+	for parts, err := range bfr.runs(bfr.ctx, uint64(bfr.offset)) {
+		if err != nil {
+			return written, err
+		}
 
-		n, err := bfr.writeRun(writer, run.parts)
+		n, err := bfr.writeRun(writer, parts)
 		written += n
 
-		return err
-	})
+		if err != nil {
+			return written, err
+		}
+	}
 
-	return written, err
+	return written, nil
 }
 
 // writeRun writes the parts of the run reads are in from the read offset

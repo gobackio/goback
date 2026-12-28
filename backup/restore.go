@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -475,7 +474,7 @@ func (r *Restorer) restoreFile(ctx context.Context, path string, stat *proto.Fil
 	}
 
 	reader := newFileReader(ctx, r.Store, obj.GetFile(), r.Key)
-	if err := loadParts(ctx, reader); err != nil {
+	if err := reader.measure(ctx); err != nil {
 		return 0, err
 	}
 
@@ -521,9 +520,9 @@ func (r *Restorer) restoreFile(ctx context.Context, path string, stat *proto.Fil
 			defer closer.Close()
 		}
 
-		matched = make([]bool, len(reader.parts))
-		if source != nil {
-			matched = r.verifyParts(source, existing.Size(), reader)
+		matched, err = r.verifyFile(ctx, source, existing.Size(), reader)
+		if err != nil {
+			return 0, err
 		}
 
 		if existing.Size() == reader.size() && allTrue(matched) {
@@ -536,7 +535,9 @@ func (r *Restorer) restoreFile(ctx context.Context, path string, stat *proto.Fil
 					return 0, err
 				}
 
-				r.recordWhole(path, reader, ref)
+				if err := r.recordWhole(ctx, path, reader, ref); err != nil {
+					return 0, err
+				}
 			}
 
 			r.countBytes(ctx, &r.stats.BytesFromDestination, "destination", reader.size())
@@ -564,25 +565,14 @@ func (r *Restorer) restoreFile(ctx context.Context, path string, stat *proto.Fil
 		return 0, err
 	}
 
-	if holed(reader.parts) {
-		markSparse(tmp)
-	}
-
-	held := make([]bool, len(reader.parts))
-	empty := false
-
+	partialSize := int64(-1)
 	if info, err := tmp.Stat(); err == nil {
-		held = r.verifyParts(tmp, info.Size(), reader)
-		empty = info.Size() == 0
+		partialSize = info.Size()
 	}
 
-	dst := r.target(tmp, partial, empty)
+	dst := r.target(tmp, partial, partialSize == 0)
 
-	missing, err := r.assemble(ctx, dst, source, reader, matched, held, local, ref)
-	if err == nil && !empty {
-		err = zeroHoles(tmp, reader, missing)
-	}
-
+	missing, err := r.assembleFile(ctx, dst, tmp, partialSize, source, reader, matched, local)
 	if err == nil {
 		err = r.settle(ctx, random, tmp, source, dst.file, partial, path, stat, reader, missing)
 	} else {
@@ -598,7 +588,10 @@ func (r *Restorer) restoreFile(ctx context.Context, path string, stat *proto.Fil
 	}
 
 	if len(missing) > 0 {
-		r.reportHoles(path, reader, missing)
+		if err := r.reportHoles(ctx, path, reader, missing); err != nil {
+			return 0, errors.Wrapf(err, "restoring %s", path)
+		}
+
 		r.countFile(ctx, OutcomeSalvaged)
 
 		return OutcomeSalvaged, nil
@@ -609,25 +602,140 @@ func (r *Restorer) restoreFile(ctx context.Context, path string, stat *proto.Fil
 	return OutcomeWritten, nil
 }
 
-// loadParts loads the parts of the file reader reads and refuses them
-// unless they run from offset 0 one after another, within a file's size.
-func loadParts(ctx context.Context, reader *fileReader) error {
-	parts, err := reader.getFileParts(ctx)
-	if err != nil {
-		return err
+// runsInFlight is how many runs of a split file assemble at once.
+const runsInFlight = 2
+
+// assembleFile writes the file into dst, the partial file tmp, up to
+// runsInFlight runs at once, and returns the ranges no source held. tmp
+// held partialSize bytes before, or -1 when that is unknown; matched is
+// verifyFile's for the destination source.
+func (r *Restorer) assembleFile(ctx context.Context, dst target, tmp RandomFile, partialSize int64, source io.ReaderAt, reader *fileReader, matched []bool, local *SeedMap) (spans, error) {
+	dst.runs = 1
+	if len(reader.file.GetSplits()) > 0 {
+		dst.runs = min(runsInFlight, r.workers())
 	}
 
-	var next uint64
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
-	for i, part := range parts {
-		if part.Offset != next || part.Length > math.MaxInt64-next {
-			return errors.Errorf("file %x: part %d of %d bytes at %d does not follow the part before it", reader.fileRef(), i, part.Length, part.Offset)
+	type assembling struct {
+		parts []*proto.FilePart
+		lost  []int
+		err   error
+		done  chan struct{}
+	}
+
+	var (
+		queue   []*assembling
+		missing spans
+		seen    int
+		sparse  bool
+	)
+
+	// oldest waits for the run assembled longest and takes in its holes,
+	// so the ranges come out in file order
+	oldest := func() error {
+		run := queue[0]
+		queue = queue[1:]
+		<-run.done
+
+		for _, i := range run.lost {
+			missing.add(run.parts[i])
 		}
 
-		next += part.Length
+		return run.err
 	}
 
-	return nil
+	fail := func(err error) (spans, error) {
+		cancel()
+		for _, run := range queue {
+			<-run.done
+		}
+
+		return nil, err
+	}
+
+	for parts, err := range reader.runs(ctx, 0) {
+		if err != nil {
+			return fail(err)
+		}
+
+		if len(queue) == dst.runs {
+			if err := oldest(); err != nil {
+				return fail(err)
+			}
+		}
+
+		if !sparse && holed(parts) {
+			markSparse(tmp)
+			sparse = true
+		}
+
+		var runMatched []bool
+		if matched != nil {
+			if seen+len(parts) > len(matched) {
+				return fail(errors.Errorf("file %x has more parts than when it was verified", reader.fileRef()))
+			}
+
+			runMatched = matched[seen : seen+len(parts)]
+		}
+
+		seen += len(parts)
+
+		run := &assembling{parts: parts, done: make(chan struct{})}
+		queue = append(queue, run)
+		in := *reader
+
+		go func() {
+			defer close(run.done)
+
+			run.lost, run.err = r.assemble(ctx, dst, source, &in, runMatched, r.verifyParts(tmp, partialSize, &in), local)
+			if run.err == nil && !dst.empty {
+				run.err = zeroHoles(tmp, &in, run.lost)
+			}
+		}()
+	}
+
+	for len(queue) > 0 {
+		if err := oldest(); err != nil {
+			return fail(err)
+		}
+	}
+
+	return missing, nil
+}
+
+// spans are byte ranges of a file in order, none touching the next.
+type spans []span
+
+type span struct {
+	offset, end uint64
+}
+
+// add takes in part, which lies past every part added before.
+func (s *spans) add(part *proto.FilePart) {
+	if n := len(*s); n > 0 && (*s)[n-1].end == part.Offset {
+		(*s)[n-1].end += part.Length
+		return
+	}
+
+	*s = append(*s, span{offset: part.Offset, end: part.Offset + part.Length})
+}
+
+func (s spans) size() int64 {
+	var n uint64
+	for _, sp := range s {
+		n += sp.end - sp.offset
+	}
+
+	return int64(n)
+}
+
+// holds reports whether part lies within one of the ranges.
+func (s spans) holds(part *proto.FilePart) bool {
+	k := sort.Search(len(s), func(k int) bool { return s[k].end > part.Offset })
+
+	return k < len(s) && s[k].offset <= part.Offset && part.Offset+part.Length <= s[k].end
 }
 
 // openReaderAt opens path to read at offsets, or returns nil when the
@@ -650,12 +758,12 @@ func openReaderAt(ctx context.Context, fsys RandomWriteFS, path string) (io.Read
 // when Verify is set, applies stat and renames it over path, closing tmp
 // and source, the destination it was read from, on the way. file, when
 // set, is where the restore recorded the partial's parts.
-func (r *Restorer) settle(ctx context.Context, fsys RandomWriteFS, tmp RandomFile, source io.ReaderAt, file *seedFile, partial, path string, stat *proto.FileInfo, reader *fileReader, missing []int) error {
+func (r *Restorer) settle(ctx context.Context, fsys RandomWriteFS, tmp RandomFile, source io.ReaderAt, file *seedFile, partial, path string, stat *proto.FileInfo, reader *fileReader, missing spans) error {
 	// the partial may be longer, from another version, or end in a hole
 	err := tmp.Truncate(reader.size())
 
 	if err == nil && r.Verify {
-		err = r.verifyWritten(tmp, reader, missing)
+		err = r.verifyWritten(ctx, tmp, reader, missing)
 	}
 
 	if err == nil {
@@ -765,8 +873,8 @@ func (r *Restorer) dropPartial(ctx context.Context, path string) error {
 	return removeIfThere(ctx, r.fs(), partial)
 }
 
-// zeroHoles writes zeroes over the parts a salvage went without, in a
-// partial file that held something before.
+// zeroHoles writes zeroes over the parts of the run a salvage went
+// without, in a partial file that held something before.
 func zeroHoles(tmp io.WriterAt, reader *fileReader, missing []int) error {
 	for _, i := range missing {
 		part := reader.parts[i]
@@ -778,19 +886,29 @@ func zeroHoles(tmp io.WriterAt, reader *fileReader, missing []int) error {
 	return nil
 }
 
-// reportHoles counts the parts a salvaged file went without and hands each
-// one to OnHole.
-func (r *Restorer) reportHoles(path string, reader *fileReader, missing []int) {
+// reportHoles counts the ranges a salvaged file went without and hands
+// each part in them to OnHole.
+func (r *Restorer) reportHoles(ctx context.Context, path string, reader *fileReader, missing spans) error {
 	atomic.AddInt64(&r.stats.Salvaged, 1)
+	atomic.AddInt64(&r.stats.MissingBytes, missing.size())
 
-	for _, i := range missing {
-		part := reader.parts[i]
-		atomic.AddInt64(&r.stats.MissingBytes, int64(part.Length))
+	if r.OnHole == nil {
+		return nil
+	}
 
-		if r.OnHole != nil {
-			r.OnHole(Hole{Path: path, Offset: int64(part.Offset), Length: int64(part.Length), Ref: part.Ref})
+	for parts, err := range reader.runs(ctx, missing[0].offset) {
+		if err != nil {
+			return err
+		}
+
+		for _, part := range parts {
+			if missing.holds(part) {
+				r.OnHole(Hole{Path: path, Offset: int64(part.Offset), Length: int64(part.Length), Ref: part.Ref})
+			}
 		}
 	}
+
+	return nil
 }
 
 // syncDir flushes a directory's entries; Windows has no directory fsync
@@ -827,13 +945,29 @@ func mtimeOf(stat *proto.FileInfo) time.Time {
 	return time.Unix(0, stat.GetMtimeNs())
 }
 
-// verifyParts reports for every part whether the file holds it at the
-// recorded offset, size being the file's.
+// verifyFile reports for every part of the file, in order, whether file
+// holds it at the recorded offset, size being file's; a nil file holds
+// none.
+func (r *Restorer) verifyFile(ctx context.Context, file io.ReaderAt, size int64, reader *fileReader) ([]bool, error) {
+	var matched []bool
+
+	for _, err := range reader.runs(ctx, 0) {
+		if err != nil {
+			return nil, err
+		}
+
+		matched = append(matched, r.verifyParts(file, size, reader)...)
+	}
+
+	return matched, nil
+}
+
+// verifyParts is verifyFile for the parts of the run.
 func (r *Restorer) verifyParts(file io.ReaderAt, size int64, reader *fileReader) []bool {
 	matched := make([]bool, len(reader.parts))
 
 	for i, part := range reader.parts {
-		if int64(part.Offset+part.Length) > size {
+		if file == nil || int64(part.Offset+part.Length) > size {
 			continue
 		}
 
@@ -857,33 +991,34 @@ func (r *Restorer) verifyParts(file io.ReaderAt, size int64, reader *fileReader)
 
 // verifyWritten rehashes every part of the assembled file, except the
 // holes a salvage left.
-func (r *Restorer) verifyWritten(file io.ReaderAt, reader *fileReader, missing []int) error {
-	holes := make(map[int]bool, len(missing))
-	for _, i := range missing {
-		holes[i] = true
-	}
-
-	for i, part := range reader.parts {
-		if holes[i] {
-			continue
+func (r *Restorer) verifyWritten(ctx context.Context, file io.ReaderAt, reader *fileReader, missing spans) error {
+	for parts, err := range reader.runs(ctx, 0) {
+		if err != nil {
+			return err
 		}
 
-		if part.Hole > 0 {
-			if !zeroAt(file, int64(part.Offset), int64(part.Length)) {
-				return errors.Errorf("hole %d at offset %d is not all zeros after writing", i, part.Offset)
+		for i, part := range parts {
+			if missing.holds(part) {
+				continue
 			}
 
-			continue
-		}
+			if part.Hole > 0 {
+				if !zeroAt(file, int64(part.Offset), int64(part.Length)) {
+					return errors.Errorf("hole at offset %d is not all zeros after writing", part.Offset)
+				}
 
-		buf := make([]byte, part.Length)
+				continue
+			}
 
-		if _, err := file.ReadAt(buf, int64(part.Offset)); err != nil {
-			return errors.Wrapf(err, "verifying part %d", i)
-		}
+			buf := make([]byte, part.Length)
 
-		if !r.matches(reader, i, buf) {
-			return errors.Errorf("part %d at offset %d does not hash to its ref after writing", i, part.Offset)
+			if _, err := file.ReadAt(buf, int64(part.Offset)); err != nil {
+				return errors.Wrapf(err, "verifying the part at offset %d", part.Offset)
+			}
+
+			if !r.matches(reader, i, buf) {
+				return errors.Errorf("part at offset %d does not hash to its ref after writing", part.Offset)
+			}
 		}
 	}
 
@@ -929,15 +1064,15 @@ func (r *Restorer) rechunked(path string, hasFile bool, matched []bool) *SeedMap
 	return local
 }
 
-// assemble writes every part at its offset that dst does not already hold:
-// matched parts are copied from source while they still hash to their
-// refs, the rest come from the re-cut
-// destination, the seeds, the files already restored, the cache or the
-// store. A part another file of the restore is fetching is waited for and
-// copied from that file once it lands. It returns the parts no source
-// held, which is empty unless Salvage is set.
-func (r *Restorer) assemble(ctx context.Context, dst target, source io.ReaderAt, reader *fileReader, matched, held []bool, local *SeedMap, ref *proto.Ref) ([]int, error) {
-	var fromStore []int
+// assemble writes every part of the run at its offset that dst does not
+// already hold: matched parts are copied from source while they still hash
+// to their refs, the rest come from the re-cut destination, the seeds, the
+// files already restored, the cache or the store. A part another file of
+// the restore is fetching is waited for and copied from that file once it
+// lands. It returns the parts no source held, which is empty unless
+// Salvage is set.
+func (r *Restorer) assemble(ctx context.Context, dst target, source io.ReaderAt, reader *fileReader, matched, held []bool, local *SeedMap) ([]int, error) {
+	var wanted []int
 
 	for i, part := range reader.parts {
 		offset := int64(part.Offset)
@@ -985,27 +1120,35 @@ func (r *Restorer) assemble(ctx context.Context, dst target, source io.ReaderAt,
 			}
 		}
 
-		if data, counter, source, ok := r.localCopy(reader, i, local); ok {
-			if err := r.put(dst, reader, i, data); err != nil {
+		wanted = append(wanted, i)
+	}
+
+	copies := copiesOf(reader, wanted)
+
+	for i, at := range copies {
+		data, counter, source, ok := r.localCopy(reader, i, local)
+		if !ok {
+			continue
+		}
+
+		for _, j := range at {
+			if err := r.put(dst, reader, j, data); err != nil {
 				return nil, err
 			}
 
 			r.countBytes(ctx, counter, source, int64(len(data)))
-
-			continue
 		}
 
-		fromStore = append(fromStore, i)
+		delete(copies, i)
 	}
 
-	copies := copiesOf(reader, fromStore)
 	if dst.file == nil {
-		return r.fetch(ctx, dst, reader, copies, ref)
+		return r.fetch(ctx, dst, reader, copies)
 	}
 
 	own, theirs, claims := r.claim(reader, copies)
 
-	missing, err := r.fetch(ctx, dst, reader, own, ref)
+	missing, err := r.fetch(ctx, dst, reader, own)
 
 	// released before waiting, or two files each waiting for a part the
 	// other could not read would wait forever
@@ -1022,7 +1165,7 @@ func (r *Restorer) assemble(ctx context.Context, dst target, source io.ReaderAt,
 		return nil, err
 	}
 
-	more, err := r.fetch(ctx, dst, reader, again, ref)
+	more, err := r.fetch(ctx, dst, reader, again)
 	if err != nil {
 		return nil, err
 	}
@@ -1035,7 +1178,7 @@ func (r *Restorer) assemble(ctx context.Context, dst target, source io.ReaderAt,
 
 // fetch writes every part in copies from the store, each once at all the
 // offsets that hold it, and returns the parts a salvage goes without.
-func (r *Restorer) fetch(ctx context.Context, dst target, reader *fileReader, copies map[int][]int, ref *proto.Ref) ([]int, error) {
+func (r *Restorer) fetch(ctx context.Context, dst target, reader *fileReader, copies map[int][]int) ([]int, error) {
 	if len(copies) == 0 {
 		return nil, nil
 	}
@@ -1043,7 +1186,7 @@ func (r *Restorer) fetch(ctx context.Context, dst target, reader *fileReader, co
 	// a stream reports the file, not the part, so salvage asks for each
 	// part on its own and learns exactly which ones are gone
 	if parts, ok := r.Store.(PartReader); ok && !r.Salvage {
-		return nil, r.stream(ctx, parts, dst, reader, copies, ref)
+		return nil, r.stream(ctx, parts, dst, reader, copies)
 	}
 
 	if records, ok := r.Store.(RecordReader); ok {
@@ -1056,7 +1199,7 @@ func (r *Restorer) fetch(ctx context.Context, dst target, reader *fileReader, co
 	)
 
 	grp, gctx := errgroup.WithContext(ctx)
-	grp.SetLimit(r.workers())
+	grp.SetLimit(dst.share(r.workers()))
 
 	for i, at := range copies {
 		grp.Go(func() error {
@@ -1319,10 +1462,13 @@ const (
 	maxStripes  = 8
 )
 
-// stream fetches one copy of every wanted part through ReadParts calls
-// that each ask for a contiguous stripe of them, skipping every other
-// part, so a server that can locate parts still finds them side by side.
-func (r *Restorer) stream(ctx context.Context, parts PartReader, dst target, reader *fileReader, copies map[int][]int, ref *proto.Ref) error {
+// stream fetches one copy of every wanted part of the run through
+// ReadParts calls on its holder that each ask for a contiguous stripe of
+// them, skipping every other part, so a server that can locate parts still
+// finds them side by side.
+func (r *Restorer) stream(ctx context.Context, parts PartReader, dst target, reader *fileReader, copies map[int][]int) error {
+	ref := reader.holder
+
 	leaders := make([]int, 0, len(copies))
 	for i := range copies {
 		leaders = append(leaders, i)
@@ -1330,7 +1476,7 @@ func (r *Restorer) stream(ctx context.Context, parts PartReader, dst target, rea
 
 	sort.Ints(leaders)
 
-	n := min(maxStripes, r.workers(), max(1, len(leaders)/stripeParts))
+	n := min(dst.share(min(maxStripes, r.workers())), max(1, len(leaders)/stripeParts))
 	stripe := make(map[int]int, len(leaders))
 
 	for k, i := range leaders {
@@ -1417,6 +1563,14 @@ type target struct {
 	io.WriterAt
 	file  *seedFile
 	empty bool
+	// runs is how many runs of the file assemble at once, sharing the
+	// restore's workers
+	runs int
+}
+
+// share is one run's part of n workers of the file.
+func (dst target) share(n int) int {
+	return max(1, n/max(1, dst.runs))
 }
 
 // recording reports whether the restore records where it writes parts:
@@ -1458,17 +1612,26 @@ func (r *Restorer) record(dst target, reader *fileReader, i int) {
 
 // recordWhole records every part of the file ref names, which path holds
 // whole.
-func (r *Restorer) recordWhole(path string, reader *fileReader, ref *proto.Ref) {
+func (r *Restorer) recordWhole(ctx context.Context, path string, reader *fileReader, ref *proto.Ref) error {
 	if !r.recording() {
-		return
+		return nil
 	}
 
 	dst := target{file: r.parts.restoring(path)}
-	for i := range reader.parts {
-		r.record(dst, reader, i)
+
+	for parts, err := range reader.runs(ctx, 0) {
+		if err != nil {
+			return err
+		}
+
+		for i := range parts {
+			r.record(dst, reader, i)
+		}
 	}
 
 	r.parts.wrote(ref)
+
+	return nil
 }
 
 // guess reads the seeds most likely to hold the parts of the file about to
