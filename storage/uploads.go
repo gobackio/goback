@@ -127,7 +127,7 @@ func (s *Store) SendUpload(ctx context.Context, id string, r io.Reader) (backup.
 		return backup.UploadStatus{}, err
 	}
 
-	done, err := upload.Ingest(ctx, &capped{r: r, left: up.size}, up.size, s)
+	done, err := upload.Ingest(ctx, &capped{r: r, left: up.size}, up.size, s, decoding)
 	if err != nil {
 		return backup.UploadStatus{}, err
 	}

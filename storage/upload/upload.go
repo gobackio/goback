@@ -15,6 +15,7 @@ import (
 	"github.com/gobackio/goback/progress"
 	"github.com/gobackio/goback/proto"
 
+	"golang.org/x/sync/semaphore"
 	gproto "google.golang.org/protobuf/proto"
 )
 
@@ -101,32 +102,53 @@ func NewReader(r io.Reader) (*Reader, error) {
 
 // Next returns the next object, or io.EOF after the last.
 func (r *Reader) Next() (*proto.Object, error) {
+	stored, decoded, err := r.next()
+	if err != nil {
+		return nil, err
+	}
+
+	return within(stored, decoded)
+}
+
+// next returns the next object as the file holds it, and what decoding it
+// takes.
+func (r *Reader) next() (*proto.Stored, int, error) {
 	size, err := binary.ReadUvarint(r.r)
 	if err == io.EOF {
-		return nil, io.EOF
+		return nil, 0, io.EOF
 	}
 
 	if err != nil {
-		return nil, truncated(err)
+		return nil, 0, truncated(err)
 	}
 
 	if size > MaxObject {
-		return nil, fmt.Errorf("%w: an object of %d bytes", ErrInvalid, size)
+		return nil, 0, fmt.Errorf("%w: an object of %d bytes", ErrInvalid, size)
 	}
 
 	data := make([]byte, size)
 	if _, err := io.ReadFull(r.r, data); err != nil {
-		return nil, truncated(err)
+		return nil, 0, truncated(err)
 	}
 
 	r.read += int64(uvarintLen(size)) + int64(size)
 
 	stored := &proto.Stored{}
 	if err := gproto.Unmarshal(data, stored); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+		return nil, 0, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 
-	obj, err := stored.Object()
+	decoded, err := stored.DecodedSize()
+	if err != nil {
+		return nil, 0, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+
+	return stored, decoded, nil
+}
+
+// within decodes stored, refusing one that decodes to more than decoded.
+func within(stored *proto.Stored, decoded int) (*proto.Object, error) {
+	obj, err := stored.ObjectWithin(decoded)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
@@ -181,15 +203,21 @@ const (
 // It asks b about at most 4,096 refs at once. The commits the file holds,
 // at most MaxCommits of at most MaxCommitBytes together, are not stored
 // but answered in Ingested.Commits.
+// Decoding takes room from room, which other users of room share, until
+// the batch is stored or, for commits, until Ingest returns; Ingest never
+// waits for room while it holds a batch.
 // It reports its progress as progress.OpIngest, bytes counting the file's
 // bytes against size.
-func Ingest(ctx context.Context, r io.Reader, size int64, b backup.Batcher) (Ingested, error) {
+func Ingest(ctx context.Context, r io.Reader, size int64, b backup.Batcher, room *semaphore.Weighted) (Ingested, error) {
 	var done Ingested
 
 	rd, err := NewReader(r)
 	if err != nil {
 		return done, err
 	}
+
+	var batchRoom, commitRoom int64
+	defer func() { room.Release(batchRoom + commitRoom) }()
 
 	phase := progress.Start(ctx, progress.OpIngest, progress.PhaseIngest, 0, size)
 	defer phase.Finish()
@@ -239,12 +267,14 @@ func Ingest(ctx context.Context, r io.Reader, size int64, b backup.Batcher) (Ing
 		phase.Add(int64(len(batch)), rd.Read()-read)
 		read = rd.Read()
 		batch, bytes = nil, 0
+		room.Release(batchRoom)
+		batchRoom = 0
 
 		return nil
 	}
 
 	for {
-		obj, err := rd.Next()
+		stored, decoded, err := rd.next()
 		if err == io.EOF {
 			break
 		}
@@ -253,7 +283,25 @@ func Ingest(ctx context.Context, r io.Reader, size int64, b backup.Batcher) (Ing
 			return done, err
 		}
 
+		if !room.TryAcquire(int64(decoded)) {
+			if err := flush(); err != nil {
+				return done, err
+			}
+
+			if err := room.Acquire(ctx, int64(decoded)); err != nil {
+				return done, err
+			}
+		}
+
+		obj, err := within(stored, decoded)
+		if err != nil {
+			room.Release(int64(decoded))
+			return done, err
+		}
+
 		if obj.GetCommit() != nil {
+			commitRoom += int64(decoded)
+
 			if len(done.Commits) == MaxCommits {
 				return done, fmt.Errorf("%w: it holds more than %d commits", ErrInvalid, MaxCommits)
 			}
@@ -268,6 +316,7 @@ func Ingest(ctx context.Context, r io.Reader, size int64, b backup.Batcher) (Ing
 			continue
 		}
 
+		batchRoom += int64(decoded)
 		batch = append(batch, obj)
 		bytes += gproto.Size(obj)
 

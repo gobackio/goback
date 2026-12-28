@@ -8,11 +8,16 @@ import (
 	"io"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/gobackio/goback/proto"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/semaphore"
 )
+
+// roomy is room enough for any upload file.
+func roomy() *semaphore.Weighted { return semaphore.NewWeighted(1 << 30) }
 
 // held is a backup.Batcher over a set of hashes.
 type held struct {
@@ -63,7 +68,7 @@ func TestIngestStoresAFileOnce(t *testing.T) {
 	data := file(t, 5000)
 	store := &held{hashes: map[string]bool{}}
 
-	done, err := Ingest(context.Background(), bytes.NewReader(data), int64(len(data)), store)
+	done, err := Ingest(context.Background(), bytes.NewReader(data), int64(len(data)), store, roomy())
 	require.NoError(t, err)
 	require.Equal(t, Ingested{Objects: 5000, Stored: 5000}, done)
 	require.Len(t, store.hashes, 5000)
@@ -72,9 +77,41 @@ func TestIngestStoresAFileOnce(t *testing.T) {
 		require.LessOrEqual(t, n, 4096)
 	}
 
-	done, err = Ingest(context.Background(), bytes.NewReader(data), int64(len(data)), store)
+	done, err = Ingest(context.Background(), bytes.NewReader(data), int64(len(data)), store, roomy())
 	require.NoError(t, err)
 	require.Equal(t, Ingested{Objects: 5000, Stored: 0}, done)
+}
+
+func TestIngestHoldsTheRoomOfOneBatchAtATime(t *testing.T) {
+	data := file(t, 5000)
+	store := &held{hashes: map[string]bool{}}
+	room := semaphore.NewWeighted(64)
+
+	done, err := Ingest(context.Background(), bytes.NewReader(data), int64(len(data)), store, room)
+	require.NoError(t, err)
+	require.Equal(t, Ingested{Objects: 5000, Stored: 5000}, done)
+	require.Greater(t, len(store.asked), 5000/64, "a batch is stored once the room is taken")
+	require.True(t, room.TryAcquire(64), "every byte of room is given back")
+}
+
+func TestIngestWaitsForRoomOthersHold(t *testing.T) {
+	data := file(t, 10)
+	store := &held{hashes: map[string]bool{}}
+	room := semaphore.NewWeighted(64)
+	require.True(t, room.TryAcquire(64))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	_, err := Ingest(ctx, bytes.NewReader(data), int64(len(data)), store, room)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Empty(t, store.hashes)
+
+	room.Release(64)
+
+	done, err := Ingest(context.Background(), bytes.NewReader(data), int64(len(data)), store, room)
+	require.NoError(t, err)
+	require.Equal(t, int64(10), done.Stored)
 }
 
 func TestIngestRefusesAFileThatIsNotWhole(t *testing.T) {
@@ -85,7 +122,7 @@ func TestIngestRefusesAFileThatIsNotWhole(t *testing.T) {
 		"not an upload": append([]byte("goback-upload/0\n"), data[len(magic):]...),
 		"empty":         nil,
 	} {
-		_, err := Ingest(context.Background(), bytes.NewReader(broken), int64(len(broken)), &held{hashes: map[string]bool{}})
+		_, err := Ingest(context.Background(), bytes.NewReader(broken), int64(len(broken)), &held{hashes: map[string]bool{}}, roomy())
 		require.ErrorIs(t, err, ErrInvalid, name)
 	}
 }
@@ -98,7 +135,7 @@ func TestIngestFailsWithWhatBrokeTheRead(t *testing.T) {
 	for _, at := range []int{3, len(data) - 1} {
 		r := io.MultiReader(bytes.NewReader(data[:at]), iotest.ErrReader(errBroken))
 
-		_, err := Ingest(context.Background(), r, int64(len(data)), &held{hashes: map[string]bool{}})
+		_, err := Ingest(context.Background(), r, int64(len(data)), &held{hashes: map[string]bool{}}, roomy())
 		require.ErrorIs(t, err, errBroken)
 		require.NotErrorIs(t, err, ErrInvalid)
 	}
@@ -118,7 +155,7 @@ func TestIngestLeavesTheCommitsAFileHoldsToItsCaller(t *testing.T) {
 	require.NoError(t, w.Write(second))
 
 	h := &held{hashes: map[string]bool{}}
-	done, err := Ingest(context.Background(), bytes.NewReader(buf.Bytes()), int64(buf.Len()), h)
+	done, err := Ingest(context.Background(), bytes.NewReader(buf.Bytes()), int64(buf.Len()), h, roomy())
 	require.NoError(t, err)
 	require.Equal(t, int64(3), done.Objects)
 	require.Equal(t, int64(1), done.Stored)
@@ -137,7 +174,7 @@ func TestIngestRefusesAFileWithMoreCommitsThanItHolds(t *testing.T) {
 		require.NoError(t, w.Write(proto.NewObject(&proto.Commit{Timestamp: int64(i + 1), Tree: &proto.Ref{Hash: make([]byte, 32)}, BackupSet: "world"})))
 	}
 
-	_, err = Ingest(context.Background(), bytes.NewReader(buf.Bytes()), int64(buf.Len()), &held{hashes: map[string]bool{}})
+	_, err = Ingest(context.Background(), bytes.NewReader(buf.Bytes()), int64(buf.Len()), &held{hashes: map[string]bool{}}, roomy())
 	require.ErrorIs(t, err, ErrInvalid)
 }
 
@@ -152,6 +189,6 @@ func TestIngestRefusesAFileWhoseCommitsTakeMoreThanItHolds(t *testing.T) {
 		require.NoError(t, w.Write(large))
 	}
 
-	_, err = Ingest(context.Background(), bytes.NewReader(buf.Bytes()), int64(buf.Len()), &held{hashes: map[string]bool{}})
+	_, err = Ingest(context.Background(), bytes.NewReader(buf.Bytes()), int64(buf.Len()), &held{hashes: map[string]bool{}}, roomy())
 	require.ErrorIs(t, err, ErrInvalid)
 }
