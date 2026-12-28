@@ -2,6 +2,7 @@ package sql
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -72,8 +73,8 @@ func liveSet(ctx context.Context, c *ent.Client, name string) (int64, error) {
 // carry, which a rebuild after index loss needs, so same-named sets stay
 // apart; a recreated set comes up with retention paused until an operator
 // sets its policy. A newer set holding the name means the set was deleted
-// before it, so the set comes back deleted. Without wantID the name
-// decides.
+// before it, so the set comes back deleted, and an older set holding it
+// without commits was. Without wantID the name decides.
 func (x *Index) setNamed(ctx context.Context, c *ent.Client, name string, wantID int64) (int64, error) {
 	if wantID != 0 {
 		return x.setWithID(ctx, c, name, wantID)
@@ -97,6 +98,10 @@ func (x *Index) setNamed(ctx context.Context, c *ent.Client, name string, wantID
 	return liveSet(ctx, c, name)
 }
 
+// setWithID finds or recreates the set id under name. The database's
+// constraint on live names decides whether another set holds the name; the
+// newer of the two keeps it, since the older must have been deleted before
+// the newer could take it.
 func (x *Index) setWithID(ctx context.Context, c *ent.Client, name string, id int64) (int64, error) {
 	if s, err := c.Set.Get(ctx, id); !ent.IsNotFound(err) {
 		if err != nil {
@@ -106,28 +111,160 @@ func (x *Index) setWithID(ctx context.Context, c *ent.Client, name string, id in
 		return s.ID, nil
 	}
 
-	create := c.Set.Create().SetID(id).SetName(name).SetRetentionPaused(true)
+	tx, err := c.Tx(ctx)
+	if errors.Is(err, ent.ErrTxStarted) {
+		return x.recreateSet(ctx, c, name, id)
+	}
 
-	holder, err := liveSet(ctx, c, name)
-	switch {
-	case err == nil && holder > id:
-		create.SetState(set.StateDeleted)
-	case err == nil:
-		return 0, fmt.Errorf("set %d named %q is live, so set %d cannot take the name back", holder, name, id)
-	case !ent.IsNotFound(err):
+	if err != nil {
 		return 0, err
 	}
 
-	if err := create.Exec(ctx); err != nil {
-		// another commit of the set created it first
-		if s, again := c.Set.Get(ctx, id); ent.IsConstraintError(err) && again == nil {
-			return s.ID, nil
+	got, err := x.recreateSet(ctx, tx.Client(), name, id)
+	if err != nil {
+		return 0, errors.Join(err, tx.Rollback())
+	}
+
+	return got, tx.Commit()
+}
+
+// recreateSet is setWithID within c's transaction.
+func (x *Index) recreateSet(ctx context.Context, c *ent.Client, name string, id int64) (int64, error) {
+	create := func(state set.State) error {
+		return c.Set.Create().SetID(id).SetName(name).SetRetentionPaused(true).SetState(state).Exec(ctx)
+	}
+
+	created, err := attempt(ctx, c, func() error { return create(set.StateActive) })
+	if err != nil {
+		return 0, err
+	}
+
+	if created {
+		return id, x.advanceSetIDs(ctx, c)
+	}
+
+	// another commit of the set created it first
+	if s, err := c.Set.Get(ctx, id); !ent.IsNotFound(err) {
+		if err != nil {
+			return 0, err
 		}
 
+		return s.ID, nil
+	}
+
+	holder, err := nameHolder(ctx, c, name, id, create)
+	if err != nil {
+		return 0, err
+	}
+
+	if holder < id {
+		held, err := c.CommitRow.Query().Where(commitrow.SetID(holder), commitrow.TombstonedAtIsNil()).Exist(ctx)
+		if err != nil {
+			return 0, err
+		}
+
+		if held {
+			return 0, fmt.Errorf("set %d named %q holds commits, so set %d cannot take the name", holder, name, id)
+		}
+
+		if err := c.Set.UpdateOneID(holder).SetState(set.StateDeleted).Exec(ctx); err != nil {
+			return 0, err
+		}
+	}
+
+	state := set.StateActive
+	if holder > id {
+		state = set.StateDeleted
+	}
+
+	if err := create(state); err != nil {
 		return 0, err
 	}
 
 	return id, x.advanceSetIDs(ctx, c)
+}
+
+// nameHolder finds which live set of the name keeps set id from taking it
+// under the database's constraint: the one without which create would
+// succeed.
+func nameHolder(ctx context.Context, c *ent.Client, name string, id int64, create func(set.State) error) (int64, error) {
+	candidates, err := c.Set.Query().Where(set.Name(name), set.StateNEQ(set.StateDeleted), set.IDNEQ(id)).IDs(ctx)
+	if err != nil {
+		return 0, err
+	}
+
+	for _, candidate := range candidates {
+		var frees bool
+
+		err := probe(ctx, c, func() error {
+			if err := c.Set.UpdateOneID(candidate).SetState(set.StateDeleted).Exec(ctx); err != nil {
+				return err
+			}
+
+			err := create(set.StateActive)
+			frees = err == nil
+
+			if ent.IsConstraintError(err) {
+				return nil
+			}
+
+			return err
+		})
+		if err != nil {
+			return 0, err
+		}
+
+		if frees {
+			return candidate, nil
+		}
+	}
+
+	return 0, fmt.Errorf("set %d cannot take the name %q, and no one live set of the name holds it", id, name)
+}
+
+// attempt runs f under a savepoint of c's transaction and keeps what it did
+// unless it failed. A constraint error reports false rather than failing.
+func attempt(ctx context.Context, c *ent.Client, f func() error) (bool, error) {
+	if _, err := c.ExecContext(ctx, "SAVEPOINT goback_attempt"); err != nil {
+		return false, err
+	}
+
+	err := f()
+	if err == nil {
+		_, err = c.ExecContext(ctx, "RELEASE SAVEPOINT goback_attempt")
+		return err == nil, err
+	}
+
+	if _, undo := c.ExecContext(ctx, "ROLLBACK TO SAVEPOINT goback_attempt"); undo != nil {
+		return false, errors.Join(err, undo)
+	}
+
+	if _, release := c.ExecContext(ctx, "RELEASE SAVEPOINT goback_attempt"); release != nil {
+		return false, errors.Join(err, release)
+	}
+
+	if ent.IsConstraintError(err) {
+		return false, nil
+	}
+
+	return false, err
+}
+
+// probe runs f under a savepoint of c's transaction and undoes what it did.
+func probe(ctx context.Context, c *ent.Client, f func() error) error {
+	if _, err := c.ExecContext(ctx, "SAVEPOINT goback_probe"); err != nil {
+		return err
+	}
+
+	err := f()
+
+	if _, undo := c.ExecContext(ctx, "ROLLBACK TO SAVEPOINT goback_probe"); undo != nil {
+		return errors.Join(err, undo)
+	}
+
+	_, release := c.ExecContext(ctx, "RELEASE SAVEPOINT goback_probe")
+
+	return errors.Join(err, release)
 }
 
 // openSet returns the id of the set that holds the name, creating it if

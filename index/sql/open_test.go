@@ -231,6 +231,7 @@ func TestPostgres(t *testing.T) {
 		"PartialCheckpointRetires":         TestPartialCheckpointRetiresWhenSuperseded,
 		"DeleteSetAndRebuild":              TestDeleteSetAndRebuild,
 		"RebuildAfterANameWasTakenAgain":   TestARebuildAfterADeletedSetsNameWasTakenAgainLeavesTheNewSetLive,
+		"RecreatedSetNameScope":            TestARecreatedSetTakesItsNameUnlessTheDatabasesOwnConstraintSaysAnotherSetHoldsIt,
 		"GivenUpCommitIsNotKeptAgain":      TestARetirementFinishesACommitAnEarlierEvaluationKeptAfterItsTombstoneWentOut,
 		"ReIndexReproducesRanges":          TestReIndexReproducesRanges,
 		"PresenceFilterNeverLands":         TestPresenceFilterNeverLandsOnATombstonedCommit,

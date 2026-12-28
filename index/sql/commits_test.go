@@ -1513,6 +1513,49 @@ func TestARebuildStopsAtACommitWithFieldsItDoesNotKnow(t *testing.T) {
 	require.ErrorIs(t, reindexErr(f.index().ReIndex(f.ctx)), proto.ErrInvalidObject)
 }
 
+func TestARecreatedSetTakesItsNameUnlessTheDatabasesOwnConstraintSaysAnotherSetHoldsIt(t *testing.T) {
+	f := newFixture(t)
+
+	// sets of odd and even ids keep their names apart, as an embedder
+	// scoping names more narrowly would
+	_, err := f.x.client.ExecContext(f.ctx, "DROP INDEX set_name")
+	require.NoError(t, err)
+	_, err = f.x.client.ExecContext(f.ctx, "CREATE UNIQUE INDEX set_name ON sets (name, (id % 2)) WHERE state <> 'deleted'")
+	require.NoError(t, err)
+
+	f.commit("world", f.tree(f.file("a.txt", "one")), false)
+	first := f.setID("world")
+	other := first + 11
+
+	state := func(id int64) set.State {
+		s, err := f.x.client.Set.Get(f.ctx, id)
+		require.NoError(t, err)
+
+		return s.State
+	}
+
+	got, err := f.x.setNamed(f.ctx, f.x.client, "world", other)
+	require.NoError(t, err)
+	require.Equal(t, other, got)
+	require.Equal(t, set.StateActive, state(other), "the database keeps it apart from the set of the other parity")
+	require.Equal(t, set.StateActive, state(first))
+
+	_, err = f.x.setNamed(f.ctx, f.x.client, "world", first+2)
+	require.Error(t, err, "the older set that holds the name holds commits")
+	require.Equal(t, set.StateActive, state(first))
+
+	_, err = f.x.setNamed(f.ctx, f.x.client, "world", other+2)
+	require.NoError(t, err)
+	require.Equal(t, set.StateActive, state(other+2))
+	require.Equal(t, set.StateDeleted, state(other), "an older set without commits gave the name up")
+	require.Equal(t, set.StateActive, state(first))
+
+	_, err = f.x.setNamed(f.ctx, f.x.client, "world", other-2)
+	require.NoError(t, err)
+	require.Equal(t, set.StateDeleted, state(other-2), "a newer set holds the name")
+	require.Equal(t, set.StateActive, state(other+2))
+}
+
 func TestARebuildAfterADeletedSetsNameWasTakenAgainLeavesTheNewSetLive(t *testing.T) {
 	f := newFixture(t)
 
