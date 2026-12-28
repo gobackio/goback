@@ -1512,3 +1512,41 @@ func TestARebuildStopsAtACommitWithFieldsItDoesNotKnow(t *testing.T) {
 
 	require.ErrorIs(t, reindexErr(f.index().ReIndex(f.ctx)), proto.ErrInvalidObject)
 }
+
+func TestARebuildAfterADeletedSetsNameWasTakenAgainLeavesTheNewSetLive(t *testing.T) {
+	f := newFixture(t)
+
+	f.commit("world", f.tree(f.file("a.txt", "one")), false)
+	require.NoError(t, f.x.DeleteSet(f.ctx, "world", true))
+	_, err := f.x.Retire(f.ctx, f.clock)
+	require.NoError(t, err)
+	require.Equal(t, index.SetDeleted, f.setState(f.x, "world"))
+
+	f.advance(time.Hour)
+	again := f.commit("world", f.tree(f.file("a.txt", "two")), false)
+
+	y := f.index()
+	require.NoError(t, reindexErr(y.ReIndex(f.ctx)))
+
+	live, err := liveSet(f.ctx, y.client, "world")
+	require.NoError(t, err)
+	require.Equal(t, f.setID("world"), live)
+
+	sets, err := y.client.Set.Query().Where(set.Name("world")).All(f.ctx)
+	require.NoError(t, err)
+	require.Len(t, sets, 2)
+
+	for _, s := range sets {
+		if s.ID == live {
+			require.Equal(t, set.StateActive, s.State)
+		} else {
+			require.Equal(t, set.StateDeleted, s.State)
+		}
+	}
+
+	f.advance(time.Hour)
+	_, err = y.Retire(f.ctx, f.clock)
+	require.NoError(t, err)
+	require.Nil(t, f.commitRowIn(y, again).TombstonedAt)
+	require.False(t, f.store.tombstoned(again))
+}

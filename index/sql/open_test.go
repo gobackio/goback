@@ -230,6 +230,7 @@ func TestPostgres(t *testing.T) {
 		"PinsKeepCommitsAlive":             TestPinsKeepCommitsAlive,
 		"PartialCheckpointRetires":         TestPartialCheckpointRetiresWhenSuperseded,
 		"DeleteSetAndRebuild":              TestDeleteSetAndRebuild,
+		"RebuildAfterANameWasTakenAgain":   TestARebuildAfterADeletedSetsNameWasTakenAgainLeavesTheNewSetLive,
 		"ReIndexReproducesRanges":          TestReIndexReproducesRanges,
 		"PresenceFilterNeverLands":         TestPresenceFilterNeverLandsOnATombstonedCommit,
 		"EnsureSetFindsASetByName":         TestEnsureSetFindsASetByName,

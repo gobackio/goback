@@ -71,24 +71,12 @@ func liveSet(ctx context.Context, c *ent.Client, name string) (int64, error) {
 // non-zero wantID finds or recreates the set under the id its commits
 // carry, which a rebuild after index loss needs, so same-named sets stay
 // apart; a recreated set comes up with retention paused until an operator
-// sets its policy. The name decides only when that id cannot be used.
+// sets its policy. A newer set holding the name means the set was deleted
+// before it, so the set comes back deleted. Without wantID the name
+// decides.
 func (x *Index) setNamed(ctx context.Context, c *ent.Client, name string, wantID int64) (int64, error) {
 	if wantID != 0 {
-		s, err := c.Set.Get(ctx, wantID)
-		if ent.IsNotFound(err) {
-			s, err = c.Set.Create().SetID(wantID).SetName(name).SetRetentionPaused(true).Save(ctx)
-			if err == nil {
-				err = x.advanceSetIDs(ctx, c)
-			}
-		}
-
-		if err == nil {
-			return s.ID, nil
-		}
-
-		if !ent.IsConstraintError(err) {
-			return 0, err
-		}
+		return x.setWithID(ctx, c, name, wantID)
 	}
 
 	id, err := liveSet(ctx, c, name)
@@ -107,6 +95,39 @@ func (x *Index) setNamed(ctx context.Context, c *ent.Client, name string, wantID
 	}
 
 	return liveSet(ctx, c, name)
+}
+
+func (x *Index) setWithID(ctx context.Context, c *ent.Client, name string, id int64) (int64, error) {
+	if s, err := c.Set.Get(ctx, id); !ent.IsNotFound(err) {
+		if err != nil {
+			return 0, err
+		}
+
+		return s.ID, nil
+	}
+
+	create := c.Set.Create().SetID(id).SetName(name).SetRetentionPaused(true)
+
+	holder, err := liveSet(ctx, c, name)
+	switch {
+	case err == nil && holder > id:
+		create.SetState(set.StateDeleted)
+	case err == nil:
+		return 0, fmt.Errorf("set %d named %q is live, so set %d cannot take the name back", holder, name, id)
+	case !ent.IsNotFound(err):
+		return 0, err
+	}
+
+	if err := create.Exec(ctx); err != nil {
+		// another commit of the set created it first
+		if s, again := c.Set.Get(ctx, id); ent.IsConstraintError(err) && again == nil {
+			return s.ID, nil
+		}
+
+		return 0, err
+	}
+
+	return id, x.advanceSetIDs(ctx, c)
 }
 
 // openSet returns the id of the set that holds the name, creating it if
