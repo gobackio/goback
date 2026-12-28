@@ -260,6 +260,7 @@ func TestTheJournalTellsWhichDirectoriesChanged(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "busy"), 0o755))
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "quiet"), 0o755))
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "old", "inner"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "hidden"), 0o755))
 
 	src, err := openUSN(root)
 	require.NoError(t, err)
@@ -269,9 +270,11 @@ func TestTheJournalTellsWhichDirectoriesChanged(t *testing.T) {
 
 	require.NoError(t, os.WriteFile(filepath.Join(root, "busy", "new.txt"), []byte("x"), 0o644))
 	require.NoError(t, os.Rename(filepath.Join(root, "old"), filepath.Join(root, "renamed")))
+	require.NoError(t, windows.SetFileAttributes(windows.StringToUTF16Ptr(filepath.Join(root, "hidden")), windows.FILE_ATTRIBUTE_HIDDEN))
 
 	changes, end, err := src.Read(from)
 	require.NoError(t, err)
+	require.Greater(t, changes.Dirs["hidden"], from.Seq, "a directory whose attributes changed")
 	require.Greater(t, changes.Dirs["busy"], from.Seq)
 	require.NotContains(t, changes.Dirs, "quiet")
 	require.Contains(t, changes.Trees, "renamed")
@@ -280,6 +283,17 @@ func TestTheJournalTellsWhichDirectoriesChanged(t *testing.T) {
 
 	_, _, err = src.Read(Position{Stream: "usn-1", Seq: from.Seq})
 	require.ErrorIs(t, err, ErrInDoubt)
+}
+
+func TestADirectoryWhoseOwnMetadataChangedIsMarkedItself(t *testing.T) {
+	m := newJournalMarks()
+	dir, parent := fileID{1}, fileID{2}
+
+	m.note(record{file: dir, parent: parent, usn: 7, reason: 0x800, attributes: windows.FILE_ATTRIBUTE_DIRECTORY})
+
+	require.Equal(t, map[fileID]int64{dir: 7, parent: 7}, m.dirs)
+	require.Empty(t, m.trees)
+	require.Empty(t, m.files)
 }
 
 func TestATrackerResumesFromAPositionAJournalStillHolds(t *testing.T) {

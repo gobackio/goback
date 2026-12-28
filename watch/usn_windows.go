@@ -183,7 +183,7 @@ func journalRead(root string, from usnPosition) (*Changes, usnPosition, error) {
 		return nil, usnPosition{}, fmt.Errorf("%w: it no longer reaches back to %d", ErrInDoubt, from.usn)
 	}
 
-	parents, files, trees := map[fileID]int64{}, map[fileID]int64{}, map[fileID]int64{}
+	marks := newJournalMarks()
 	start := from.usn
 
 	for start < data.NextUsn {
@@ -193,17 +193,10 @@ func journalRead(root string, from usnPosition) (*Changes, usnPosition, error) {
 		}
 
 		for _, r := range records {
-			parents[r.parent] = max(parents[r.parent], r.usn)
-
-			switch {
-			case r.attributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0:
-				files[r.file] = max(files[r.file], r.usn)
-			case r.reason&(usnReasonFileCreate|usnReasonRenameNewName) != 0:
-				trees[r.file] = max(trees[r.file], r.usn)
-			}
+			marks.note(r)
 		}
 
-		if len(parents)+len(trees) > MaxDirs || len(files) > MaxFiles {
+		if len(marks.dirs)+len(marks.trees) > MaxDirs || len(marks.files) > MaxFiles {
 			return nil, usnPosition{}, fmt.Errorf("%w: more than %d directories or %d files on the volume changed", ErrInDoubt, MaxDirs, MaxFiles)
 		}
 
@@ -214,7 +207,7 @@ func journalRead(root string, from usnPosition) (*Changes, usnPosition, error) {
 		start = next
 	}
 
-	changes, err := changesOf(root, parents, files, trees)
+	changes, err := changesOf(root, marks.dirs, marks.files, marks.trees)
 	if err != nil {
 		return nil, usnPosition{}, err
 	}
@@ -318,6 +311,34 @@ type record struct {
 	usn          int64
 	reason       uint32
 	attributes   uint32
+}
+
+// journalMarks is what journal records changed, by file ID, with the
+// newest USN of each: the directories whose entries or own metadata
+// changed, the files that changed and the directories created or moved,
+// which changed whole.
+type journalMarks struct {
+	dirs, files, trees map[fileID]int64
+}
+
+func newJournalMarks() journalMarks {
+	return journalMarks{dirs: map[fileID]int64{}, files: map[fileID]int64{}, trees: map[fileID]int64{}}
+}
+
+// note marks what r changed: its parent's entries, and the file, or the
+// directory itself, whose own ACL, attributes or streams a record of it
+// otherwise says changed.
+func (m journalMarks) note(r record) {
+	m.dirs[r.parent] = max(m.dirs[r.parent], r.usn)
+
+	switch {
+	case r.attributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0:
+		m.files[r.file] = max(m.files[r.file], r.usn)
+	case r.reason&(usnReasonFileCreate|usnReasonRenameNewName) != 0:
+		m.trees[r.file] = max(m.trees[r.file], r.usn)
+	default:
+		m.dirs[r.file] = max(m.dirs[r.file], r.usn)
+	}
 }
 
 // parseJournal reads the next USN and the USN_RECORD_V2 and V3 records of
