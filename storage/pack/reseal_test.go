@@ -524,6 +524,88 @@ func TestAResealFinishesAReplacementStoppedBeforeTheOldCommitWasRetired(t *testi
 	require.Equal(t, []bool{false, true}, has)
 }
 
+// stoppingFollower stops the run it follows once it is told of the commit
+// old replaced.
+type stoppingFollower struct {
+	old  *proto.Ref
+	stop context.CancelFunc
+}
+
+func (s *stoppingFollower) ReplaceCommit(ctx context.Context, commit ResealedCommit) error {
+	if commit.Old.Equal(s.old) {
+		s.stop()
+		return ctx.Err()
+	}
+
+	return nil
+}
+
+func (s *stoppingFollower) MovePin(context.Context, Replacement) error { return nil }
+
+func (s *stoppingFollower) KeepCommit(context.Context, *proto.Ref) error { return nil }
+
+func TestAResealRerunAfterAChildsReplacementWasStoredWritesNoSecondReplacement(t *testing.T) {
+	a, b := resealKeys(t)
+	ctx := context.Background()
+
+	whole := newResealFixture(t, a, b)
+	t.Cleanup(func() { _ = whole.store.Close() })
+
+	want, err := whole.store.Reseal(ctx, whole.opener, nil)
+	require.NoError(t, err)
+
+	f := newResealFixture(t, a, b)
+	t.Cleanup(func() { _ = f.store.Close() })
+
+	// c1's replacement is final and c2's is stored, while c2 is not yet
+	// tombstoned
+	stopped, stop := context.WithCancel(ctx)
+	_, err = f.store.Reseal(stopped, f.opener, &stoppingFollower{old: f.commits["c2"], stop: stop})
+	require.ErrorIs(t, err, context.Canceled)
+
+	f.reopen(t)
+
+	rest, err := f.store.Reseal(ctx, f.opener, nil)
+	require.NoError(t, err)
+	require.Empty(t, rest.Failed)
+
+	next := replacements(want)
+	for _, name := range []string{"c1", "c2"} {
+		has, err := f.store.HasAll(ctx, []*proto.Ref{f.commits[name], {Hash: []byte(next[string(f.commits[name].Hash)])}})
+		require.NoError(t, err)
+		require.Equal(t, []bool{false, true}, has, name)
+	}
+
+	require.Equal(t, liveCommits(t, whole.store), liveCommits(t, f.store), "the rerun leaves the commits one run would")
+}
+
+// liveCommits is the hashes of the commits store holds.
+func liveCommits(t *testing.T, store *PackStorage) []string {
+	t.Helper()
+
+	ctx := context.Background()
+
+	var refs []*proto.Ref
+	require.NoError(t, store.Walk(ctx, true, proto.ObjectType_COMMIT, func(obj *proto.Object) error {
+		refs = append(refs, obj.Ref())
+		return nil
+	}))
+
+	has, err := store.HasAll(ctx, refs)
+	require.NoError(t, err)
+
+	var live []string
+	for i, ref := range refs {
+		if has[i] {
+			live = append(live, string(ref.Hash))
+		}
+	}
+
+	slices.Sort(live)
+
+	return slices.Compact(live)
+}
+
 func TestAResealLeavesACommitWithAPlantedBlobAsItWas(t *testing.T) {
 	key, other := resealKeys(t)
 	store := newTestStore(t, t.TempDir())
