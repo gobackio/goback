@@ -24,7 +24,8 @@ type Growing struct {
 	Name string
 	// Path is where the file is on disk.
 	Path string
-	// Size is how many bytes of it the commit holds.
+	// Size is how many bytes of it to commit; the commit keeps a longer
+	// previous version instead while the store still has it all.
 	Size int64
 	// From names the previous commit's root entry this file continues;
 	// empty means Name.
@@ -32,6 +33,9 @@ type Growing struct {
 	// ModTime, when set, is recorded as the file's modification time in
 	// place of the one on disk, which its writer keeps changing.
 	ModTime time.Time
+	// Held, when set, hears how many bytes of the file the commit holds,
+	// before the commit is made.
+	Held func(size int64)
 }
 
 // putGrowing stores each growing file and returns nodes with them in
@@ -72,6 +76,10 @@ func (w *Walker) putGrowing(ctx context.Context, nodes, base []*proto.TreeNode) 
 			if node, err = w.backupGrowing(ctx, g, prev); err != nil {
 				return nil, false, err
 			}
+		}
+
+		if g.Held != nil {
+			g.Held(node.Stat.GetSize())
 		}
 
 		if !nodeEqual(node, baseByName[g.Name]) {

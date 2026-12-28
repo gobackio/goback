@@ -838,6 +838,10 @@ func TestARestartWithoutItsSpoolKeepsTheLongerPartialUntilItIsPassed(t *testing.
 
 	after := rf.node(1, "binlog.000001.partial").GetSize()
 	require.Equal(t, before, after)
+
+	obj, err := rf.index.Get(rf.ctx, ref2)
+	require.NoError(t, err)
+	require.Equal(t, fmt.Sprint(before), obj.GetCommit().GetMetadata()[MetaEndPos], "the commit ends where the partial it keeps does")
 }
 
 // downIndex fails the next down writes, as a store that is unreachable for

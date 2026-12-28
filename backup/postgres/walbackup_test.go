@@ -517,6 +517,22 @@ func TestTheSegmentBeingReceivedIsCommittedAsPartialUntilItIsWhole(t *testing.T)
 	require.Equal(t, segmentContent(1, 2, 400<<10), got, "the whole segment, from the parts it shares with its partial versions")
 }
 
+func TestAWALCommitThatKeepsALongerPartialEndsWhereItDoes(t *testing.T) {
+	f := newWALFixture(t)
+
+	f.spoolSegment(1, 42)
+
+	_, err := f.receive(f.receiving(1, 2, 300<<10))
+	require.NoError(t, err)
+
+	// a receiver that lost its spool receives the segment again from its
+	// start
+	result, err := f.receive(f.receiving(1, 2, 100<<10))
+	require.NoError(t, err)
+	require.Equal(t, int64(300<<10), f.sizes(result)[walName(1, 2)+partialSuffix])
+	require.Equal(t, FormatLSN(2*segSize+300<<10), result.Commit.Metadata[MetaEndLSN])
+}
+
 func TestAWALCommitCoversItsWALFromItsFirstCommitToItsLast(t *testing.T) {
 	f := newWALFixture(t)
 	require.NoError(t, f.index.SetDefaultPolicy(f.ctx, &retention.KeepAll))

@@ -209,6 +209,14 @@ func (c *spoolCommit) Run(ctx context.Context) (*backup.WalkResult, error) {
 	case last == open:
 		w.Metadata[MetaEndPos] = strconv.FormatInt(c.Open.Size, 10)
 		lastAt = c.Open.ModTime
+
+		// a commit that keeps the open binlog's longer previous version
+		// ends where that version does
+		for i, g := range w.Growing {
+			if g.Name == open {
+				w.Growing[i].Held = func(size int64) { w.Metadata[MetaEndPos] = strconv.FormatInt(size, 10) }
+			}
+		}
 	case included[last]:
 		if info, err := os.Stat(c.Spool.path(last)); err == nil {
 			w.Metadata[MetaEndPos] = strconv.FormatInt(info.Size(), 10)

@@ -163,7 +163,6 @@ func (b *WALBackup) Run(ctx context.Context) (*backup.WalkResult, error) {
 		return slices.Contains(spooled, rel) && !slices.ContainsFunc(growing, func(g backup.Growing) bool { return g.Name == rel })
 	}
 	w.Carry = carry
-	w.Growing = growing
 	w.Metadata = map[string]string{
 		MetaFirstWALFile: firstSegment(names),
 		MetaLastWALFile:  lastSegment(names),
@@ -194,6 +193,21 @@ func (b *WALBackup) Run(ctx context.Context) (*backup.WalkResult, error) {
 		w.Metadata[MetaTimeline] = strconv.FormatUint(uint64(end.timeline), 10)
 		w.Metadata[MetaEndLSN] = FormatLSN(end.lsn)
 	}
+
+	// a commit that keeps the open segment's longer previous version ends
+	// where that version does
+	if b.Open != nil && ok {
+		start := segmentNumber(b.Open.Name, segSize) * segSize
+		if end.lsn == start+uint64(b.Open.Size) && end.timeline == segmentTimeline(b.Open.Name) {
+			for i, g := range growing {
+				if g.Name == b.Open.Name+partialSuffix {
+					growing[i].Held = func(size int64) { w.Metadata[MetaEndLSN] = FormatLSN(start + uint64(size)) }
+				}
+			}
+		}
+	}
+
+	w.Growing = growing
 
 	from, to, err := b.coverage(prev, names, segSize, w.Metadata[MetaTimeline])
 	if err != nil {
