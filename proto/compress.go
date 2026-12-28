@@ -9,13 +9,13 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-// maxDecoded is the most one stored payload decompresses to; a payload
-// that claims or yields more fails to decode.
-const maxDecoded = 256 << 20
+// MaxDecoded is the most one stored payload decodes to; a payload that
+// claims or yields more fails to decode.
+const MaxDecoded = 256 << 20
 
 var (
 	zstdEncoder, _ = zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithEncoderConcurrency(1))
-	zstdDecoder, _ = zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(maxDecoded))
+	zstdDecoder, _ = zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(MaxDecoded))
 )
 
 // Encode compresses a payload for storage and reports the codec used; it
@@ -42,7 +42,7 @@ func decodeZstd(stored []byte) ([]byte, error) {
 const unsized = 255
 
 var streamDecoders = sync.Pool{New: func() any {
-	d, _ := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(maxDecoded))
+	d, _ := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(MaxDecoded))
 	return d
 }}
 
@@ -64,8 +64,8 @@ func DecodedSize(stored []byte, compression Compression) (int, error) {
 			return unsized, nil
 		}
 
-		if h.FrameContentSize > maxDecoded {
-			return 0, fmt.Errorf("the payload decodes to %d bytes, over %d", h.FrameContentSize, maxDecoded)
+		if h.FrameContentSize > MaxDecoded {
+			return 0, fmt.Errorf("the payload decodes to %d bytes, over %d", h.FrameContentSize, MaxDecoded)
 		}
 
 		return int(h.FrameContentSize), nil

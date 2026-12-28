@@ -781,6 +781,18 @@ func counted(parts []*proto.FilePart) []*proto.FilePart {
 	return rebased(parts, 0)
 }
 
+// ownParts is counted of the parts file holds itself, refusing a part
+// longer than the blob it names can be.
+func ownParts(file *proto.File) ([]*proto.FilePart, error) {
+	for i, part := range file.GetParts() {
+		if part.GetRef() != nil && part.GetLength() > proto.MaxDecoded {
+			return nil, errors.Errorf("part %d of a file claims %d bytes, more than one blob holds", i, part.GetLength())
+		}
+	}
+
+	return counted(file.GetParts()), nil
+}
+
 // FileParts returns a file's parts with its splits flattened, in order,
 // each hole's length counted in Length; an inline file has none.
 func FileParts(ctx context.Context, store Getter, file *proto.File) ([]*proto.FilePart, error) {
@@ -799,7 +811,8 @@ type holder struct {
 // heldParts is FileParts with the holders of the parts; ref is file's.
 func heldParts(ctx context.Context, store Getter, ref *proto.Ref, file *proto.File) ([]*proto.FilePart, []holder, error) {
 	if len(file.GetSplits()) == 0 {
-		return counted(file.GetParts()), []holder{{ref: ref}}, nil
+		parts, err := ownParts(file)
+		return parts, []holder{{ref: ref}}, err
 	}
 
 	subFiles, err := loadSplits(ctx, store, file.GetSplits())
@@ -1267,7 +1280,8 @@ func (bfr *fileReader) loadParts(ctx context.Context) ([]*proto.FilePart, []hold
 	case len(bfr.file.Splits) > 0:
 		return heldParts(ctx, bfr.store, bfr.ref, bfr.file)
 	case bfr.file.Parts != nil:
-		return counted(bfr.file.Parts), whole, nil
+		parts, err := ownParts(bfr.file)
+		return parts, whole, err
 	default:
 		return []*proto.FilePart{}, whole, nil
 	}

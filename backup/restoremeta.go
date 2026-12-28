@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -11,9 +12,14 @@ import (
 	"github.com/gobackio/goback/proto"
 )
 
-// sharedContentMax bounds the size of a content a restore keeps for the
-// entries that share it.
-const sharedContentMax = 64 << 10
+const (
+	// sharedContentMax bounds the size of a content a restore keeps for the
+	// entries that share it.
+	sharedContentMax = 64 << 10
+	// metadataMax is the most an extended attribute value or security
+	// descriptor takes, well above what any platform stores.
+	metadataMax = 64 << 20
+)
 
 // restoredContents holds the security descriptors and extended attribute
 // values a restore read, so the many entries sharing one read it once.
@@ -250,8 +256,12 @@ func (r *Restorer) sharedContent(ctx context.Context, ref *proto.Ref) ([]byte, e
 		return nil, err
 	}
 
-	if content, err = io.ReadAll(file); err != nil {
+	if content, err = io.ReadAll(io.LimitReader(file, metadataMax+1)); err != nil {
 		return nil, err
+	}
+
+	if len(content) > metadataMax {
+		return nil, fmt.Errorf("the content of %x is over the %d bytes an extended attribute or security descriptor may take", ref.GetHash(), metadataMax)
 	}
 
 	r.contents.mtx.Lock()
