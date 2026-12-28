@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
+	"sync"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/gobackio/goback/proto"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -113,6 +116,62 @@ func TestIngestWaitsForRoomOthersHold(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(10), done.Stored)
 }
+
+func TestIngestsHoldingCommitsShareRoomForAnObjectOnlyOneFitsBeside(t *testing.T) {
+	part := proto.NewObject(&proto.Blob{Data: bytes.Repeat([]byte("part"), 16<<10)})
+	commit := proto.NewObject(&proto.Commit{Timestamp: 1, Tree: part.Ref(), BackupSet: "world"})
+
+	var head, rest bytes.Buffer
+
+	w, err := NewWriter(&head)
+	require.NoError(t, err)
+	require.NoError(t, w.Write(commit))
+
+	cut := head.Len()
+	require.NoError(t, w.Write(part))
+	rest.Write(head.Bytes()[cut:])
+	head.Truncate(cut)
+
+	rd, err := NewReader(bytes.NewReader(append(slices.Clone(head.Bytes()), rest.Bytes()...)))
+	require.NoError(t, err)
+
+	_, commitSize, err := rd.next()
+	require.NoError(t, err)
+
+	_, partSize, err := rd.next()
+	require.NoError(t, err)
+
+	room := semaphore.NewWeighted(int64(commitSize + partSize))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// each ingest holds its commit before either asks for room for the part
+	var both sync.WaitGroup
+	both.Add(2)
+
+	g, ctx := errgroup.WithContext(ctx)
+	for range 2 {
+		g.Go(func() error {
+			r := io.MultiReader(bytes.NewReader(head.Bytes()), readFunc(func([]byte) (int, error) {
+				both.Done()
+				both.Wait()
+
+				return 0, io.EOF
+			}), bytes.NewReader(rest.Bytes()))
+
+			_, err := Ingest(ctx, r, int64(head.Len()+rest.Len()), &held{hashes: map[string]bool{}}, room)
+
+			return err
+		})
+	}
+
+	require.NoError(t, g.Wait())
+}
+
+type readFunc func([]byte) (int, error)
+
+func (f readFunc) Read(p []byte) (int, error) { return f(p) }
 
 func TestIngestRefusesAFileThatIsNotWhole(t *testing.T) {
 	data := file(t, 10)

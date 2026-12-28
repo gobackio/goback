@@ -204,8 +204,9 @@ const (
 // at most MaxCommits of at most MaxCommitBytes together, are not stored
 // but answered in Ingested.Commits.
 // Decoding takes room from room, which other users of room share, until
-// the batch is stored or, for commits, until Ingest returns; Ingest never
-// waits for room while it holds a batch.
+// the batch is stored or, for commits, until Ingest returns. Ingest holds
+// none while it waits for room, so room must fit the most one object
+// decodes to beside MaxCommitBytes.
 // It reports its progress as progress.OpIngest, bytes counting the file's
 // bytes against size.
 func Ingest(ctx context.Context, r io.Reader, size int64, b backup.Batcher, room *semaphore.Weighted) (Ingested, error) {
@@ -288,7 +289,10 @@ func Ingest(ctx context.Context, r io.Reader, size int64, b backup.Batcher, room
 				return done, err
 			}
 
-			if err := room.Acquire(ctx, int64(decoded)); err != nil {
+			room.Release(commitRoom)
+
+			if err := room.Acquire(ctx, int64(decoded)+commitRoom); err != nil {
+				commitRoom = 0
 				return done, err
 			}
 		}
@@ -306,7 +310,7 @@ func Ingest(ctx context.Context, r io.Reader, size int64, b backup.Batcher, room
 				return done, fmt.Errorf("%w: it holds more than %d commits", ErrInvalid, MaxCommits)
 			}
 
-			if commitBytes += gproto.Size(obj); commitBytes > MaxCommitBytes {
+			if commitBytes += gproto.Size(obj); commitBytes > MaxCommitBytes || commitRoom > MaxCommitBytes {
 				return done, fmt.Errorf("%w: its commits take more than %d bytes", ErrInvalid, MaxCommitBytes)
 			}
 

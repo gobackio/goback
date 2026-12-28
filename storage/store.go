@@ -44,6 +44,11 @@ type Store struct {
 	// once, with PutCommits.
 	CommitUploaded func(ctx context.Context, upload string, commits []*proto.Object) (backup.UploadStatus, error)
 
+	// Decoding bounds what decoding the objects clients send takes at once,
+	// shared by every Store given the same budget; nil shares one of
+	// DefaultDecodeBudget with the process's other Stores that name none.
+	Decoding *DecodeBudget
+
 	uploads uploads
 }
 
