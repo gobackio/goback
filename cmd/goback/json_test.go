@@ -124,7 +124,7 @@ func TestJSONErrorNamesTheCodeOfAStoreServerRefusingTheKey(t *testing.T) {
 	bin := buildCLI(t)
 
 	server := exec.Command(bin, "--storage", "store", "--index", "index", "server",
-		"--address", "127.0.0.1:0", "--secret", "right", "--plaintext-behind-proxy", "--trusted-proxy-hops", "0")
+		"--address", "127.0.0.1:0", "--secret", "right-key-of-16-bytes", "--plaintext-behind-proxy", "--trusted-proxy-hops", "0")
 	server.Dir = home
 
 	logs, err := server.StderrPipe()

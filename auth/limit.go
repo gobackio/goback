@@ -88,13 +88,15 @@ func (l *limiter) wrap(authenticate Authenticator) Authenticator {
 			return nil, err
 		}
 
-		if !l.allows(addr) {
+		// a call counts as failed until its key checks out, so calls made
+		// at once can't all get past the limit
+		if !l.take(addr) {
 			return nil, LockoutStatus()
 		}
 
 		authenticated, err := authenticate(ctx)
-		if status.Code(err) == codes.Unauthenticated {
-			l.failed(addr)
+		if status.Code(err) != codes.Unauthenticated {
+			l.refund(addr)
 		}
 
 		return authenticated, err
@@ -127,10 +129,26 @@ func (l *limiter) address(ctx context.Context) (string, error) {
 
 	host, _, err := net.SplitHostPort(p.Addr.String())
 	if err != nil {
-		return p.Addr.String(), nil
+		host = p.Addr.String()
 	}
 
-	return host, nil
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return host, nil
+	}
+
+	return peerOf(addr), nil
+}
+
+// peerOf is the peer addr counts as: itself, or its /64 network for IPv6,
+// which one host commonly holds whole.
+func peerOf(addr netip.Addr) string {
+	addr = addr.Unmap().WithZone("")
+	if addr.Is4() {
+		return addr.String()
+	}
+
+	return netip.PrefixFrom(addr, 64).Masked().String()
 }
 
 // forwardedFor is the hops-th x-forwarded-for entry of a call, counted from
@@ -152,7 +170,7 @@ func forwardedFor(ctx context.Context, hops int) (string, error) {
 		return "", status.Errorf(codes.PermissionDenied, "the proxy forwarded no client address: %v", err)
 	}
 
-	return addr.Unmap().WithZone("").String(), nil
+	return peerOf(addr), nil
 }
 
 // refill brings a's failures up to date; l.mtx is held.
@@ -165,21 +183,8 @@ func (l *limiter) refill(a *allowance, now time.Time) {
 	a.at = now
 }
 
-func (l *limiter) allows(addr string) bool {
-	l.mtx.Lock()
-	defer l.mtx.Unlock()
-
-	a, ok := l.peers[addr]
-	if !ok {
-		return true
-	}
-
-	l.refill(a, l.now())
-
-	return a.left >= 1
-}
-
-func (l *limiter) failed(addr string) {
+// take uses up one of addr's failures, and reports false when none is left.
+func (l *limiter) take(addr string) bool {
 	l.mtx.Lock()
 	defer l.mtx.Unlock()
 
@@ -194,7 +199,24 @@ func (l *limiter) failed(addr string) {
 	}
 
 	l.refill(a, now)
-	a.left = max(a.left-1, 0)
+
+	if a.left < 1 {
+		return false
+	}
+
+	a.left--
+
+	return true
+}
+
+// refund gives back the failure take used up.
+func (l *limiter) refund(addr string) {
+	l.mtx.Lock()
+	defer l.mtx.Unlock()
+
+	if a, ok := l.peers[addr]; ok {
+		a.left = min(a.left+1, float64(l.limit.Burst))
+	}
 }
 
 // makeRoom forgets the peers whose failures are all back, and an

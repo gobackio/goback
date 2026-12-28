@@ -184,5 +184,13 @@ func keyFrom(ctx *cli.Context, name string) (string, error) {
 		key = strings.TrimSpace(string(data))
 	}
 
+	if key != "" && len(key) < minKeyBytes {
+		return "", fmt.Errorf("--%s is shorter than %d bytes", name, minKeyBytes)
+	}
+
 	return key, nil
 }
+
+// minKeyBytes is how long a key the server accepts must be, so it can't be
+// guessed past the wrong-key lockout.
+const minKeyBytes = 16

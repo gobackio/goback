@@ -95,3 +95,50 @@ func TestTheLimiterForgetsAddressesBeyondItsBound(t *testing.T) {
 
 	require.LessOrEqual(t, len(l.peers), limitedPeers)
 }
+
+func TestGuessesMadeAtOnceGetNoFurtherThanTheLimit(t *testing.T) {
+	limit := FailureLimit{Burst: 3, Every: time.Hour}
+	l := newLimiter(limit)
+
+	checking := make(chan struct{})
+	authenticate := l.wrap(func(context.Context) (context.Context, error) {
+		<-checking
+		return nil, status.Error(codes.Unauthenticated, "wrong secret")
+	})
+
+	results := make(chan error, 10)
+	for range 10 {
+		go func() {
+			_, err := authenticate(callFrom("192.0.2.1", "guess"))
+			results <- err
+		}()
+	}
+
+	for range 10 - limit.Burst {
+		select {
+		case err := <-results:
+			require.True(t, LockedOut(err))
+		case <-time.After(5 * time.Second):
+			close(checking)
+			t.Fatal("more guesses than the limit are being checked at once")
+		}
+	}
+
+	close(checking)
+	for range limit.Burst {
+		require.Equal(t, codes.Unauthenticated, status.Code(<-results))
+	}
+}
+
+func TestAnIPv6NetworkFailsAsOne(t *testing.T) {
+	authenticate := LimitFailures(SharedSecret("s3cret"), FailureLimit{Burst: 1, Every: time.Hour})
+
+	_, err := authenticate(callFrom("2001:db8:1:2::1", "guess"))
+	require.Equal(t, codes.Unauthenticated, status.Code(err))
+
+	_, err = authenticate(callFrom("2001:db8:1:2::ffff", "s3cret"))
+	require.True(t, LockedOut(err))
+
+	_, err = authenticate(callFrom("2001:db8:1:3::1", "s3cret"))
+	require.NoError(t, err)
+}
