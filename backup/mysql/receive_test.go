@@ -778,3 +778,29 @@ func TestTheReceiverWritesOnlyBinlogsTheServerNamesPlainly(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, entries, 1, "the receiver wrote outside its spool")
 }
+
+func TestANewChainAtStartCommitsWhatTheSpoolHeldToTheOldOne(t *testing.T) {
+	rf := newReceiverFixture(t)
+	rf.srv.flush()
+	rf.srv.flush()
+	rf.mustDump()
+
+	content := append([]byte{}, binlogMagic...)
+	content = append(content, eventBytes(formatDescriptionEvent, 1, ts(0), 104, 100, 0)...)
+	content = append(content, eventBytes(2, 1, ts(time.Second), 154, 50, 0)...)
+	require.NoError(t, os.MkdirAll(rf.spool.Dir, 0o700))
+	require.NoError(t, rf.spool.setChain(1))
+	require.NoError(t, os.WriteFile(filepath.Join(rf.spool.Dir, "binlog.000003"), content, 0o600))
+
+	rf.srv.resetMaster()
+	require.Equal(t, "2", rf.mustDump().Commit.Metadata[MetaChain])
+
+	s := &binlogScript{serverID: 1}
+	s.open("binlog.000001", ts(200*time.Second)).event(2, ts(201*time.Second), 50)
+	rf.dump.now = t0.Add(200 * time.Second)
+	rf.script(s)
+	rf.stopAfter(300 * time.Second)
+	require.NoError(t, rf.run())
+
+	require.Equal(t, []string{"binlog.000003"}, rf.chains()[1], "the spool's binlog went to the chain it was received in")
+}

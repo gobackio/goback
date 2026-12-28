@@ -346,6 +346,19 @@ func (run *receiveRun) start(ctx context.Context) error {
 		return err
 	}
 
+	spooled, err := r.Spool.Files()
+	if err != nil {
+		return err
+	}
+
+	open, end := run.w.position()
+
+	// what the spool holds is the current chain's until committed
+	run.retry = len(spooled) > 0 || open != ""
+	if run.retry {
+		run.oldest = run.spooledSince(spooled)
+	}
+
 	// a dump that saw the server's binlogs start over opened a newer chain
 	if len(dumps) > 0 {
 		if n := chainOf(dumps[0].GetMetadata()); n > run.chain {
@@ -361,24 +374,12 @@ func (run *receiveRun) start(ctx context.Context) error {
 		}
 	}
 
-	spooled, err := r.Spool.Files()
-	if err != nil {
-		return err
-	}
-
-	open, end := run.w.position()
-
 	from, pos, ok := resumePoint(open, end, append(names, spooled...), newestStart(dumps, run.chain))
 	if !ok {
 		return fmt.Errorf("the dump set %s holds no dump with a binlog position to receive from; take a dump first", r.DumpSet)
 	}
 
 	run.from, run.fromPos = from, pos
-	run.retry = len(spooled) > 0 || open != ""
-
-	if run.retry {
-		run.oldest = run.spooledSince(spooled)
-	}
 
 	// a run that only catches up commits nothing the newest commit holds
 	if r.UntilCaughtUp && len(spooled) == 0 && held != nil && held.chain == run.chain && open == run.committed && end == run.commitPos {
