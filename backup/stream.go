@@ -298,16 +298,17 @@ func (b *streamBase) load(ctx context.Context, p string) *baseDir {
 			continue
 		}
 
-		parts, err := FileParts(ctx, b.w.Objects, obj.GetFile())
+		known := map[string]struct{}{}
+
+		err := blobParts(ctx, b.w.Objects, obj.GetFile(), func(parts []*proto.FilePart) {
+			for _, part := range parts {
+				if part.Ref != nil {
+					known[string(part.Ref.Hash)] = struct{}{}
+				}
+			}
+		})
 		if err != nil {
 			continue
-		}
-
-		known := make(map[string]struct{}, len(parts))
-		for _, part := range parts {
-			if part.Ref != nil {
-				known[string(part.Ref.Hash)] = struct{}{}
-			}
 		}
 
 		d.known[names[i]] = known

@@ -1684,16 +1684,13 @@ func (w *Walker) knownParts(ctx context.Context, rel string, baseNode *proto.Tre
 			continue
 		}
 
-		parts, err := FileParts(ctx, w.Objects, obj.GetFile())
-		if err != nil {
-			continue
-		}
-
-		for _, part := range parts {
-			if part.Ref != nil {
-				known[string(part.Ref.GetHash())] = struct{}{}
+		_ = blobParts(ctx, w.Objects, obj.GetFile(), func(parts []*proto.FilePart) {
+			for _, part := range parts {
+				if part.Ref != nil {
+					known[string(part.Ref.GetHash())] = struct{}{}
+				}
 			}
-		}
+		})
 	}
 
 	if len(known) == 0 {

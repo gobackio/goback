@@ -418,12 +418,9 @@ func readFileParts(ctx context.Context, store ObjectStore, refs []*proto.Ref, ad
 			return fmt.Errorf("object %x is not a file", ref.Hash)
 		}
 
-		parts, err := FileParts(ctx, store, file)
-		if err != nil {
+		if err := blobParts(ctx, store, file, add); err != nil {
 			return fmt.Errorf("file %x: %w", ref.Hash, err)
 		}
-
-		add(parts)
 
 		return nil
 	})
