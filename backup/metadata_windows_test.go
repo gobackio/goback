@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/gobackio/goback/backup/storekey"
 	"github.com/gobackio/goback/proto"
@@ -343,4 +344,96 @@ func TestDownloadPlaceholdersReadsACloudOnlyFile(t *testing.T) {
 	require.Zero(t, result.Placeholders)
 	require.EqualValues(t, 1, result.Files)
 	require.Equal(t, []string{"cloud.txt"}, fsys.opened)
+}
+
+// recordedSecurityFS is the local disk with descriptors kept in memory,
+// as a process that may set any owner would put them on the files.
+type recordedSecurityFS struct {
+	LocalFS
+	mtx    sync.Mutex
+	sd     map[string][]byte
+	events []string
+}
+
+func (s *recordedSecurityFS) SetSecurity(_ context.Context, path string, sd []byte) error {
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+
+	s.sd[path] = sd
+	s.events = append(s.events, "security "+path)
+
+	return nil
+}
+
+func (s *recordedSecurityFS) Security(_ context.Context, path string) ([]byte, error) {
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+
+	return s.sd[path], nil
+}
+
+func (s *recordedSecurityFS) Rename(ctx context.Context, from, to string) error {
+	if err := s.LocalFS.Rename(ctx, from, to); err != nil {
+		return err
+	}
+
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+
+	s.sd[to] = s.sd[from]
+	delete(s.sd, from)
+	s.events = append(s.events, "rename "+to)
+
+	return nil
+}
+
+func TestARestoredFileIsInPlaceOnlyWithItsDescriptorAndARerunPutsAChangedOneBack(t *testing.T) {
+	f := newWalkerFixture(t)
+	f.write("a.txt", []byte("content"))
+
+	node := f.tree(f.run().Commit.Tree)["a.txt"]
+	require.NotNil(t, node.Stat.Security)
+
+	fsys := &recordedSecurityFS{sd: map[string][]byte{}}
+	path := filepath.Join(t.TempDir(), "a.txt")
+	restorer := &Restorer{Store: f.store, FS: fsys}
+
+	_, err := restorer.RestoreFile(context.Background(), path, node.Stat, node.Ref)
+	require.NoError(t, err)
+	require.Equal(t, []string{"security " + PartialPath(path), "rename " + path}, fsys.events)
+	want := fsys.sd[path]
+
+	fsys.events = nil
+	restorer = &Restorer{Store: f.store, FS: fsys, Overwrite: OverwriteIfChanged}
+	outcome, err := restorer.RestoreFile(context.Background(), path, node.Stat, node.Ref)
+	require.NoError(t, err)
+	require.Equal(t, OutcomeSkipped, outcome)
+	require.Empty(t, fsys.events)
+
+	other, err := windows.SecurityDescriptorFromString("O:SYG:SYD:P(A;;FA;;;SY)")
+	require.NoError(t, err)
+	fsys.sd[path] = unsafe.Slice((*byte)(unsafe.Pointer(other)), other.Length())
+
+	outcome, err = restorer.RestoreFile(context.Background(), path, node.Stat, node.Ref)
+	require.NoError(t, err)
+	require.Equal(t, OutcomeUnchanged, outcome)
+	require.Equal(t, want, fsys.sd[path])
+}
+
+func TestDescriptorsAreTheSameWhenTheyGiveTheSameOwnerGroupAndDACL(t *testing.T) {
+	descriptor := func(sddl string) []byte {
+		sd, err := windows.SecurityDescriptorFromString(sddl)
+		require.NoError(t, err)
+
+		return unsafe.Slice((*byte)(unsafe.Pointer(sd)), sd.Length())
+	}
+
+	base := descriptor("O:BAG:SYD:(A;;FA;;;BA)(A;;FR;;;WD)")
+
+	require.True(t, sameSecurity(base, descriptor("O:BAG:SYD:(A;;FA;;;BA)(A;;FR;;;WD)")))
+	require.False(t, sameSecurity(base, descriptor("O:SYG:SYD:(A;;FA;;;BA)(A;;FR;;;WD)")), "owner")
+	require.False(t, sameSecurity(base, descriptor("O:BAG:BAD:(A;;FA;;;BA)(A;;FR;;;WD)")), "group")
+	require.False(t, sameSecurity(base, descriptor("O:BAG:SYD:(A;;FA;;;BA)")), "DACL")
+	require.False(t, sameSecurity(base, descriptor("O:BAG:SYD:P(A;;FA;;;BA)(A;;FR;;;WD)")), "protection")
+	require.False(t, sameSecurity(base, []byte("not a descriptor")))
 }

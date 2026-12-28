@@ -95,6 +95,21 @@ func (l *rootedFS) SetSecurity(ctx context.Context, path string, sd []byte) erro
 	return putSecurityOn(path, sd, func(access uint32) (windows.Handle, error) { return openMetadataAt(dir, entry, path, access) })
 }
 
+// Security reads path's owner, group and DACL, as MetadataFS does.
+func (l *rootedFS) Security(ctx context.Context, path string) ([]byte, error) {
+	dir, entry, err := l.parent(path)
+	if err != nil {
+		return nil, err
+	}
+
+	if dir == nil {
+		return securityOf(path, func(access uint32) (windows.Handle, error) { return openForMetadata(path, access) })
+	}
+	defer dir.Close()
+
+	return securityOf(path, func(access uint32) (windows.Handle, error) { return openMetadataAt(dir, entry, path, access) })
+}
+
 // SetAttributes implements MetadataWriteFS.
 func (l *rootedFS) SetAttributes(ctx context.Context, path string, birth time.Time, attributes uint32) error {
 	dir, entry, err := l.parent(path)

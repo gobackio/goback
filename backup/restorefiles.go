@@ -539,11 +539,15 @@ func (r *Restorer) writeWhole(ctx context.Context, path string, stat *proto.File
 		}
 
 		if err == nil {
+			err = r.putDescriptor(ctx, fsys, partial, stat)
+		}
+
+		if err == nil {
 			err = fsys.Rename(ctx, partial, path)
 		}
 
 		if err == nil {
-			err = r.putSecurity(ctx, fsys, path, stat)
+			err = r.putAttributes(ctx, fsys, path, stat)
 		}
 
 		return err

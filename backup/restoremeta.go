@@ -116,22 +116,74 @@ func (r *Restorer) putXattrs(ctx context.Context, fsys WriteFS, path string, sta
 // attributes and file flags stat records, once its content, streams and
 // mtime are in place.
 func (r *Restorer) putSecurity(ctx context.Context, fsys WriteFS, path string, stat *proto.FileInfo) error {
+	if err := r.putDescriptor(ctx, fsys, path, stat); err != nil {
+		return err
+	}
+
+	return r.putAttributes(ctx, fsys, path, stat)
+}
+
+// putDescriptor gives path the security descriptor stat records, once its
+// content, streams and mtime are in place.
+func (r *Restorer) putDescriptor(ctx context.Context, fsys WriteFS, path string, stat *proto.FileInfo) error {
+	ref := stat.GetSecurity()
+	if ref == nil {
+		return nil
+	}
+
 	writer, ok := fsys.(MetadataWriteFS)
 
-	if ref := stat.GetSecurity(); ref != nil {
-		err := ErrNotPrivileged
-		if ok && !r.contents.refused.Load() {
-			err = r.setSecurity(ctx, writer, path, ref)
-		}
-
-		switch {
-		case errors.Is(err, ErrNotPrivileged):
-			r.contents.refused.Store(true)
-			atomic.AddInt64(&r.stats.SecurityLeftOut, 1)
-		case err != nil:
-			return err
-		}
+	err := ErrNotPrivileged
+	if ok && !r.contents.refused.Load() {
+		err = r.setSecurity(ctx, writer, path, ref)
 	}
+
+	switch {
+	case errors.Is(err, ErrNotPrivileged):
+		r.contents.refused.Store(true)
+		atomic.AddInt64(&r.stats.SecurityLeftOut, 1)
+	case err != nil:
+		return err
+	}
+
+	return nil
+}
+
+// securityChanged reports whether path holds another security descriptor
+// than stat records, where the restore puts descriptors back; one it can't
+// read counts as unchanged.
+func (r *Restorer) securityChanged(ctx context.Context, fsys WriteFS, path string, stat *proto.FileInfo) (bool, error) {
+	ref := stat.GetSecurity()
+	reader, reads := fsys.(securityReader)
+	_, writes := fsys.(MetadataWriteFS)
+
+	if ref == nil || !reads || !writes || r.contents.refused.Load() {
+		return false, nil
+	}
+
+	have, err := reader.Security(ctx, path)
+	if err != nil {
+		return false, ctx.Err()
+	}
+
+	want, err := r.sharedContent(ctx, ref)
+	if err != nil {
+		return false, err
+	}
+
+	return !sameSecurity(have, want), nil
+}
+
+// securityReader is a tree that reads an entry's security descriptor, as
+// MetadataFS does.
+type securityReader interface {
+	Security(ctx context.Context, path string) ([]byte, error)
+}
+
+// putAttributes gives path the creation time, attributes and file flags
+// stat records, last.
+func (r *Restorer) putAttributes(ctx context.Context, fsys WriteFS, path string, stat *proto.FileInfo) error {
+	writer, ok := fsys.(MetadataWriteFS)
 
 	if ok && (stat.GetAttributes() != 0 || stat.GetBirthtimeNs() != 0) {
 		var birth time.Time

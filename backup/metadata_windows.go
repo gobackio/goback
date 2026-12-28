@@ -3,7 +3,9 @@
 package backup
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -91,6 +93,95 @@ func (LocalFS) Security(_ context.Context, path string) ([]byte, error) {
 	}
 
 	return unsafe.Slice((*byte)(unsafe.Pointer(sd)), sd.Length()), nil
+}
+
+// securityOf reads the owner, group and DACL of the entry open opens.
+func securityOf(path string, open metadataOpener) ([]byte, error) {
+	readPrivileges()
+
+	handle, err := open(windows.READ_CONTROL)
+	if err != nil {
+		return nil, err
+	}
+	defer windows.CloseHandle(handle)
+
+	info := windows.SECURITY_INFORMATION(windows.OWNER_SECURITY_INFORMATION | windows.GROUP_SECURITY_INFORMATION | windows.DACL_SECURITY_INFORMATION)
+
+	sd, err := windows.GetSecurityInfo(handle, windows.SE_FILE_OBJECT, info)
+	if err != nil {
+		return nil, &os.PathError{Op: "GetSecurityInfo", Path: path, Err: err}
+	}
+
+	return unsafe.Slice((*byte)(unsafe.Pointer(sd)), sd.Length()), nil
+}
+
+// sameSecurity reports whether two self-relative security descriptors give
+// the same owner, group and DACL, however each is laid out.
+func sameSecurity(a, b []byte) bool {
+	x, y := descriptorIn(a), descriptorIn(b)
+	if x == nil || y == nil {
+		return false
+	}
+
+	xOwner, _, errX := x.Owner()
+	yOwner, _, errY := y.Owner()
+	if errX != nil || errY != nil || !sameSID(xOwner, yOwner) {
+		return false
+	}
+
+	xGroup, _, errX := x.Group()
+	yGroup, _, errY := y.Group()
+	if errX != nil || errY != nil || !sameSID(xGroup, yGroup) {
+		return false
+	}
+
+	xControl, _, errX := x.Control()
+	yControl, _, errY := y.Control()
+	if errX != nil || errY != nil || xControl&windows.SE_DACL_PROTECTED != yControl&windows.SE_DACL_PROTECTED {
+		return false
+	}
+
+	xDACL, _, errX := x.DACL()
+	yDACL, _, errY := y.DACL()
+	if errX != nil || errY != nil {
+		return false
+	}
+
+	return bytes.Equal(aclBytes(xDACL), aclBytes(yDACL))
+}
+
+// descriptorIn is the self-relative descriptor sd holds whole, or nil.
+func descriptorIn(sd []byte) *windows.SECURITY_DESCRIPTOR {
+	if len(sd) < int(unsafe.Sizeof(windows.SECURITY_DESCRIPTOR{})) {
+		return nil
+	}
+
+	desc := (*windows.SECURITY_DESCRIPTOR)(unsafe.Pointer(&sd[0]))
+	if !desc.IsValid() || desc.Length() != uint32(len(sd)) {
+		return nil
+	}
+
+	return desc
+}
+
+func sameSID(a, b *windows.SID) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+
+	return a.Equals(b)
+}
+
+// aclBytes is the whole of acl, whose size is the 16 bits after its
+// revision and padding bytes; nil for none.
+func aclBytes(acl *windows.ACL) []byte {
+	if acl == nil {
+		return nil
+	}
+
+	head := unsafe.Slice((*byte)(unsafe.Pointer(acl)), 4)
+
+	return unsafe.Slice((*byte)(unsafe.Pointer(acl)), binary.LittleEndian.Uint16(head[2:]))
 }
 
 // win32FindStreamData is WIN32_FIND_STREAM_DATA.
@@ -245,13 +336,9 @@ func putSecurityOn(path string, sd []byte, open metadataOpener) error {
 		return ErrNotPrivileged
 	}
 
-	if len(sd) < int(unsafe.Sizeof(windows.SECURITY_DESCRIPTOR{})) {
-		return fmt.Errorf("%s: the recorded security descriptor is %d bytes", path, len(sd))
-	}
-
-	desc := (*windows.SECURITY_DESCRIPTOR)(unsafe.Pointer(&sd[0]))
-	if !desc.IsValid() || desc.Length() != uint32(len(sd)) {
-		return fmt.Errorf("%s: the recorded security descriptor is not valid", path)
+	desc := descriptorIn(sd)
+	if desc == nil {
+		return fmt.Errorf("%s: the recorded security descriptor of %d bytes is not valid", path, len(sd))
 	}
 
 	info := windows.SECURITY_INFORMATION(windows.OWNER_SECURITY_INFORMATION | windows.GROUP_SECURITY_INFORMATION | windows.DACL_SECURITY_INFORMATION)

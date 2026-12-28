@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -488,12 +489,19 @@ func (r *Restorer) restoreFile(ctx context.Context, path string, stat *proto.Fil
 	hasFile := err == nil && existing.Mode().IsRegular()
 
 	if hasFile && r.Overwrite == OverwriteIfChanged && existing.Size() == stat.Size && existing.ModTime().UnixNano() == stat.MtimeNs {
-		if err := r.dropPartial(ctx, path); err != nil {
+		changed, err := r.securityChanged(ctx, fsys, path, stat)
+		if err != nil {
 			return 0, err
 		}
 
-		r.countFile(ctx, OutcomeSkipped)
-		return OutcomeSkipped, nil
+		if !changed {
+			if err := r.dropPartial(ctx, path); err != nil {
+				return 0, err
+			}
+
+			r.countFile(ctx, OutcomeSkipped)
+			return OutcomeSkipped, nil
+		}
 	}
 
 	if !ok {
@@ -675,6 +683,11 @@ func (r *Restorer) settle(ctx context.Context, fsys RandomWriteFS, tmp RandomFil
 		err = setMeta(ctx, fsys, partial, mode, mtimeOf(stat))
 	}
 
+	// the file is never in place without its descriptor
+	if err == nil {
+		err = r.putDescriptor(ctx, fsys, partial, stat)
+	}
+
 	if closer, ok := source.(io.Closer); ok {
 		// the destination must be closed before it is replaced
 		_ = closer.Close()
@@ -694,7 +707,7 @@ func (r *Restorer) settle(ctx context.Context, fsys RandomWriteFS, tmp RandomFil
 	}
 
 	if err == nil {
-		err = r.putSecurity(ctx, fsys, path, stat)
+		err = r.putAttributes(ctx, fsys, path, stat)
 	}
 
 	return err
@@ -722,6 +735,16 @@ func openPartial(ctx context.Context, fsys RandomWriteFS, name string) (RandomFi
 				return nil, err
 			}
 		}
+	}
+
+	file, err := fsys.OpenFile(ctx, name)
+	if !errors.Is(err, fs.ErrPermission) {
+		return file, err
+	}
+
+	// the descriptor an earlier restore gave it may keep this one out
+	if fsys.Remove(ctx, name) != nil {
+		return nil, err
 	}
 
 	return fsys.OpenFile(ctx, name)
