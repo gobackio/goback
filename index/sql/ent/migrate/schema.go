@@ -244,6 +244,14 @@ var (
 				},
 			},
 			{
+				Name:    "files_lost",
+				Unique:  false,
+				Columns: []*schema.Column{FilesColumns[14], FilesColumns[1], FilesColumns[3]},
+				Annotation: &entsql.IndexAnnotation{
+					Where: "lost",
+				},
+			},
+			{
 				Name:    "files_versions",
 				Unique:  false,
 				Columns: []*schema.Column{FilesColumns[14], FilesColumns[5], FilesColumns[10], FilesColumns[3], FilesColumns[4]},
@@ -252,17 +260,17 @@ var (
 				},
 			},
 			{
-				Name:    "files_by_ref",
+				Name:    "files_ref_lost",
 				Unique:  false,
-				Columns: []*schema.Column{FilesColumns[5]},
+				Columns: []*schema.Column{FilesColumns[5], FilesColumns[13]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "ref IS NOT NULL",
 				},
 			},
 			{
-				Name:    "files_by_dir",
+				Name:    "files_dir_validity",
 				Unique:  false,
-				Columns: []*schema.Column{FilesColumns[14], FilesColumns[2], FilesColumns[4]},
+				Columns: []*schema.Column{FilesColumns[14], FilesColumns[2], FilesColumns[4], FilesColumns[3]},
 			},
 			{
 				Name:    "files_by_valid_until",
@@ -576,9 +584,9 @@ var (
 				},
 			},
 			{
-				Name:    "trees_by_dir",
+				Name:    "trees_dir_validity",
 				Unique:  false,
-				Columns: []*schema.Column{TreesColumns[6], TreesColumns[2], TreesColumns[4]},
+				Columns: []*schema.Column{TreesColumns[6], TreesColumns[2], TreesColumns[4], TreesColumns[3]},
 			},
 			{
 				Name:    "trees_by_valid_until",

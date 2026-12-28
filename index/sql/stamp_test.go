@@ -36,6 +36,20 @@ func TestACommitKeepsTheReceiptTimeItCarriesWithinItsBounds(t *testing.T) {
 	f.stampedNow(f.commitAt("other", root, f.clock.Add(-carriedReceipt-time.Hour)), "one older than the bound")
 }
 
+func TestTheReceiptClockStartsFromTheNewestCommitOfAnySet(t *testing.T) {
+	f := newFixture(t)
+	root := f.tree(f.file("a.txt", "one"))
+
+	f.commitAt("world", root, f.clock.Add(-3*time.Hour))
+	f.commitAt("other", root, f.clock.Add(-4*time.Hour))
+	newest := f.commitAt("other", root, f.clock.Add(-time.Hour))
+	f.commitAt("world", root, f.clock.Add(-2*time.Hour))
+
+	f.x.lastStamp = time.Time{}
+	require.NoError(t, f.x.seedStamp(f.ctx))
+	require.Equal(t, newest, f.x.lastStamp.UnixNano())
+}
+
 // stampedNow checks a receipt time is the index's own: its clock, give or
 // take the microseconds that keep its stamps apart.
 func (f *fixture) stampedNow(received int64, what string) {

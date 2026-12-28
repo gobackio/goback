@@ -98,7 +98,31 @@ func (x *Index) StampAll(ctx context.Context, objects []*proto.Object) error {
 // seedStamp continues the receipt clock from the newest commit, so stamps
 // stay strictly increasing across restarts and clock steps.
 func (x *Index) seedStamp(ctx context.Context) error {
-	newest, err := x.client.CommitRow.Query().Order(ent.Desc(commitrow.FieldReceivedAt)).First(ctx)
+	// each set's newest commit through its index, rather than a scan of
+	// every commit for the newest of all
+	rows, err := x.client.QueryContext(ctx, `SELECT (SELECT c.id FROM commits c WHERE c.set_id = s.id ORDER BY c.received_at DESC LIMIT 1) FROM sets s`)
+	if err != nil {
+		return err
+	}
+
+	var ids []int
+	for rows.Next() {
+		var id stdsql.NullInt64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return err
+		}
+
+		if id.Valid {
+			ids = append(ids, int(id.Int64))
+		}
+	}
+
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+
+	newest, err := x.client.CommitRow.Query().Where(commitrow.IDIn(ids...)).Order(ent.Desc(commitrow.FieldReceivedAt)).First(ctx)
 	if ent.IsNotFound(err) {
 		return nil
 	}

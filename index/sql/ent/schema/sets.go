@@ -186,12 +186,14 @@ func (File) Indexes() []ent.Index {
 		// a set's size is summed from this index alone
 		index.Fields("set_id", "type", "size").Annotations(entsql.IndexWhere("valid_until IS NULL")).StorageKey("files_open_sizes"),
 		index.Fields("set_id").Annotations(entsql.IndexWhere("lost AND valid_until IS NULL")).StorageKey("files_open_lost"),
+		index.Fields("set_id", "path", "valid_from").Annotations(entsql.IndexWhere("lost")).StorageKey("files_lost"),
 		index.Fields("set_id", "ref", "size", "valid_from", "valid_until").Annotations(entsql.IndexWhere("ref IS NOT NULL")).
 			StorageKey("files_versions"),
-		// the versions of a file object, whatever set holds them
-		index.Fields("ref").Annotations(entsql.IndexWhere("ref IS NOT NULL")).StorageKey("files_by_ref"),
+		// the versions of a file object, whatever set holds them; lost lets a
+		// damage check page the refs from the index alone
+		index.Fields("ref", "lost").Annotations(entsql.IndexWhere("ref IS NOT NULL")).StorageKey("files_ref_lost"),
 		// what a directory held at any time
-		index.Fields("set_id", "dir", "valid_until").StorageKey("files_by_dir"),
+		index.Fields("set_id", "dir", "valid_until", "valid_from").StorageKey("files_dir_validity"),
 		index.Fields("set_id", "valid_until", "valid_from").StorageKey("files_by_valid_until"),
 	}
 }
@@ -231,7 +233,7 @@ func (Tree) Indexes() []ent.Index {
 		index.Fields("set_id", "path", "valid_from").Unique(),
 		index.Fields("set_id", "dir").Annotations(entsql.IndexWhere("valid_until IS NULL")).StorageKey("trees_open"),
 		index.Fields("set_id", "path").Annotations(entsql.IndexWhere("valid_until IS NULL")).StorageKey("trees_open_paths"),
-		index.Fields("set_id", "dir", "valid_until").StorageKey("trees_by_dir"),
+		index.Fields("set_id", "dir", "valid_until", "valid_from").StorageKey("trees_dir_validity"),
 		index.Fields("set_id", "valid_until", "valid_from").StorageKey("trees_by_valid_until"),
 	}
 }

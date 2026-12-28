@@ -32,12 +32,12 @@ func TestADirectoryAtAnyTimeIsListedThroughAnIndex(t *testing.T) {
 	x := openMemory(t, newMemStore())
 	at := time.Date(2026, 9, 16, 8, 0, 0, 0, time.UTC)
 
-	for table, index := range map[string]string{"files": "files_by_dir", "trees": "trees_by_dir"} {
+	for table, index := range map[string]string{"files": "files_dir_validity", "trees": "trees_dir_validity"} {
 		query := "SELECT * FROM " + table + " WHERE set_id = ? AND dir = ? AND valid_from <= ? AND (valid_until IS NULL OR valid_until > ?)"
 		require.Contains(t, plan(t, x, query, 1, "d", at, at), "USING INDEX "+index, table)
 
 		open := "SELECT * FROM " + table + " WHERE set_id = ? AND dir IN (?, ?) AND valid_until IS NULL"
-		require.Regexp(t, `USING INDEX \w+_(open|by_dir \(set_id=\? AND dir=\? AND valid_until=\?\))`, plan(t, x, open, 1, "d", "e"),
+		require.Regexp(t, `USING INDEX \w+_(open|dir_validity \(set_id=\? AND dir=\? AND valid_until=\?\))`, plan(t, x, open, 1, "d", "e"),
 			"%s: the open rows of a directory are found without its closed ones", table)
 	}
 }
@@ -45,7 +45,20 @@ func TestADirectoryAtAnyTimeIsListedThroughAnIndex(t *testing.T) {
 func TestTheVersionsOfFileObjectsAreFoundThroughAnIndex(t *testing.T) {
 	x := openMemory(t, newMemStore())
 
-	require.Contains(t, plan(t, x, "SELECT * FROM files WHERE ref IN (?, ?)", []byte("a"), []byte("b")), "USING INDEX files_by_ref")
+	require.Contains(t, plan(t, x, "SELECT * FROM files WHERE ref IN (?, ?)", []byte("a"), []byte("b")), "USING INDEX files_ref_lost")
+}
+
+func TestADamageCheckPagesFileRefsFromAnIndexAlone(t *testing.T) {
+	x := openMemory(t, newMemStore())
+
+	query := "SELECT DISTINCT ref FROM files WHERE ref IS NOT NULL AND NOT lost AND ref > ? ORDER BY ref LIMIT 10"
+	require.Contains(t, plan(t, x, query, []byte("a")), "USING COVERING INDEX files_ref_lost")
+}
+
+func TestASetsLostVersionsAreFoundThroughAnIndex(t *testing.T) {
+	x := openMemory(t, newMemStore())
+
+	require.Contains(t, plan(t, x, "SELECT * FROM files WHERE set_id = ? AND lost ORDER BY path, valid_from", 1), "USING INDEX files_lost")
 }
 
 func TestCommitsByTombstoneAreFoundThroughAnIndex(t *testing.T) {
