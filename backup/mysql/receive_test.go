@@ -804,3 +804,38 @@ func TestANewChainAtStartCommitsWhatTheSpoolHeldToTheOldOne(t *testing.T) {
 
 	require.Equal(t, []string{"binlog.000003"}, rf.chains()[1], "the spool's binlog went to the chain it was received in")
 }
+
+func TestARestartWithoutItsSpoolKeepsTheLongerPartialUntilItIsPassed(t *testing.T) {
+	rf := newReceiverFixture(t)
+	rf.mustDump()
+
+	s := &binlogScript{serverID: 1}
+	s.open("binlog.000001", ts(0)).event(2, ts(time.Second), 50).event(2, ts(2*time.Second), 50).event(2, ts(3*time.Second), 50)
+	rf.script(s)
+
+	rf.stopAfter(90 * time.Second)
+	require.NoError(t, rf.run())
+
+	before := rf.node(1, "binlog.000001.partial").GetSize()
+	ref1, err := rf.index.LatestCommit(rf.ctx, "db-binlog")
+	require.NoError(t, err)
+
+	require.NoError(t, os.RemoveAll(rf.spool.Dir))
+
+	// the server sends the same binlog again; the receiver stops before it
+	// has all of it back
+	s = &binlogScript{serverID: 1}
+	s.open("binlog.000001", ts(0)).event(2, ts(time.Second), 50)
+	rf.script(s)
+
+	rf.stop, rf.stopped = make(chan struct{}), sync.Once{}
+	rf.stopAfter(5 * time.Minute)
+	require.NoError(t, rf.run())
+
+	ref2, err := rf.index.LatestCommit(rf.ctx, "db-binlog")
+	require.NoError(t, err)
+	require.NotEqual(t, ref1.Hash, ref2.Hash)
+
+	after := rf.node(1, "binlog.000001.partial").GetSize()
+	require.Equal(t, before, after)
+}

@@ -17,6 +17,7 @@ import (
 // receiver is still appending to. Its writer guarantees that the first Size
 // bytes only ever grow: a walk keeps the parts of the previous version it
 // continues, except the last, and reads only from the start of that part.
+// A Size below the previous version's keeps that version.
 type Growing struct {
 	// Name is the file's name in the commit's root; it replaces any entry
 	// of that name.
@@ -61,9 +62,16 @@ func (w *Walker) putGrowing(ctx context.Context, nodes, base []*proto.TreeNode) 
 			from = g.Name
 		}
 
-		node, err := w.backupGrowing(ctx, g, baseByName[from])
-		if err != nil {
-			return nil, false, err
+		prev := baseByName[from]
+
+		// a writer that lost the file starts it over, and the commit keeps
+		// the previous version until the file is longer again
+		node := prev
+		if from != g.Name || !w.holdsMore(prev, g) {
+			var err error
+			if node, err = w.backupGrowing(ctx, g, prev); err != nil {
+				return nil, false, err
+			}
 		}
 
 		if !nodeEqual(node, baseByName[g.Name]) {
@@ -74,6 +82,12 @@ func (w *Walker) putGrowing(ctx context.Context, nodes, base []*proto.TreeNode) 
 	}
 
 	return SortNodes(out), changed, nil
+}
+
+// holdsMore reports whether prev, the previous version of g, holds more of
+// it than g does, and the store still has it all.
+func (w *Walker) holdsMore(prev *proto.TreeNode, g Growing) bool {
+	return prev != nil && prev.Stat.GetType() == proto.NodeType_NODE_FILE && prev.Ref != nil && prev.Stat.GetSize() > g.Size && !w.lost(g.Name)
 }
 
 // backupGrowing stores g, continuing prev when that is the same file at a

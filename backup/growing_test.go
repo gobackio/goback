@@ -171,14 +171,14 @@ func TestAClosedFileContinuesTheOpenVersionItWas(t *testing.T) {
 	require.Less(t, result.Uploaded, int64(2<<20)-int64(before[len(before)-2].Offset+before[len(before)-2].Length)+1)
 }
 
-func TestAGrowingFileShorterThanItsLastVersionIsReadWhole(t *testing.T) {
+func TestAGrowingFileShorterThanItsLastVersionKeepsThatVersion(t *testing.T) {
 	f := newGrowingFixture(t, 2<<20)
 
-	f.grow("open.partial", "", 2<<20)
+	longer := f.grow("open.partial", "", 2<<20)
 	result := f.grow("open.partial", "", 1<<20)
 
-	require.True(t, f.tree(result.Commit.Tree)["open.partial"].Ref.Equal(f.fullRead(1<<20)))
-	require.Equal(t, f.content[:1<<20], f.restored(result, "open.partial"))
+	require.Equal(t, f.tree(longer.Commit.Tree)["open.partial"], f.tree(result.Commit.Tree)["open.partial"])
+	require.Equal(t, f.content, f.restored(result, "open.partial"))
 }
 
 func TestAGrowingFileShorterOnDiskThanItsLengthFails(t *testing.T) {
