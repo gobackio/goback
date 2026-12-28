@@ -1,10 +1,12 @@
 package postgres
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/gobackio/goback/backup/postgres"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli"
 )
@@ -25,7 +27,7 @@ func TestTheRestoreCommandReadsTheFlagsWithAVariableFromTheEnvFile(t *testing.T)
 	restore := restoreCmd
 	restore.Action = func(c *cli.Context) error {
 		var err error
-		command, env, err = invocation(c)
+		_, command, env, err = invocation(c)
 
 		return err
 	}
@@ -50,7 +52,9 @@ func TestTheRestoreCommandReadsTheFlagsWithAVariableFromTheEnvFile(t *testing.T)
 	require.Equal(t, map[string]string{"GOBACK_STORAGE": "goback://s3cr3t@backup:7000", "GOBACK_PASSPHRASE": "correct horse", "GOBACK_JSON": "true"}, env)
 	require.NotContains(t, command, "s3cr3t")
 	require.NotContains(t, command, "horse")
-	require.True(t, strings.HasSuffix(command, " '--agent-id=pg'"), command)
+	agentID, err := postgres.ShellQuote("--agent-id=pg")
+	require.NoError(t, err)
+	require.True(t, strings.HasSuffix(command, " "+agentID), command)
 	require.NotContains(t, command, "--env-file")
 }
 
@@ -82,4 +86,21 @@ func TestWALGetStopsRecoveryWhenItCannotReadItsEnvFile(t *testing.T) {
 	var coded cli.ExitCoder
 	require.ErrorAs(t, walGet(t, "--env-file", filepath.Join(t.TempDir(), "missing.env")), &coded)
 	require.Greater(t, coded.ExitCode(), 125)
+}
+
+func TestWALDoneRemovesTheEnvFileOfTheDataDirectoryItRunsIn(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	t.Chdir(dir)
+
+	envFile, err := postgres.EnvFile(dir)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(envFile, []byte("GOBACK_PASSPHRASE=x\n"), 0o600))
+
+	app := cli.NewApp()
+	app.Commands = []cli.Command{Command}
+
+	require.NoError(t, app.Run([]string{"goback", "postgres", "wal-done"}))
+	require.NoFileExists(t, envFile)
+	require.NoError(t, app.Run([]string{"goback", "postgres", "wal-done"}), "a second run finds nothing to remove")
 }

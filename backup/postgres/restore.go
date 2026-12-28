@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,9 +50,12 @@ type Restore struct {
 	// Env, with a RestoreCommand, holds the settings it needs, as variable
 	// names and their values, so none of them goes into the data directory.
 	// Run writes them, mode 0600, to EnvFile(dir) on the local disk, as the
-	// lines goback --env-file reads, and sets a recovery_end_command that
-	// removes that file once recovery ends.
+	// lines goback --env-file reads.
 	Env map[string]string
+	// RecoveryEndCommand, required with Env, is the recovery_end_command
+	// that removes the env file once recovery ends, as goback postgres
+	// wal-done does through RemoveEnvFile.
+	RecoveryEndCommand string
 	// Workers bounds how many files are written at once; 0 means
 	// backup.DefaultRestoreWorkers.
 	Workers int
@@ -112,6 +116,20 @@ func EnvFile(dir string) (string, error) {
 	}
 
 	return abs + ".goback.env", nil
+}
+
+// RemoveEnvFile removes the env file of a restore into dir, if there is one.
+func RemoveEnvFile(dir string) error {
+	path, err := EnvFile(dir)
+	if err != nil {
+		return err
+	}
+
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	return nil
 }
 
 // envEscape escapes a value for the double quotes of an env file.
@@ -455,6 +473,10 @@ func (r *Restore) configureRecovery(ctx context.Context, dir string, base *proto
 	}
 
 	if r.RestoreCommand != nil && r.Env != nil {
+		if r.RecoveryEndCommand == "" {
+			return errors.New("an env file needs a recovery_end_command that removes it")
+		}
+
 		path, err := EnvFile(dir)
 		if err != nil {
 			return err
@@ -464,7 +486,7 @@ func (r *Restore) configureRecovery(ctx context.Context, dir string, base *proto
 			return fmt.Errorf("writing the restore_command's settings: %w", err)
 		}
 
-		settings = append(settings, "recovery_end_command = "+confString("rm -f "+ShellQuote(path)))
+		settings = append(settings, "recovery_end_command = "+confString(r.RecoveryEndCommand))
 	}
 
 	name := "postgresql.auto.conf"
@@ -515,10 +537,28 @@ func confString(s string) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, "'", "''").Replace(s) + "'"
 }
 
-// ShellQuote quotes s as one word for the POSIX shell Postgres runs its
-// restore_command in.
-func ShellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+// ShellQuote quotes s as one word for the shell Postgres runs its commands
+// in: sh, or cmd.exe on Windows, where it refuses a word with a double
+// quote, a percent sign or a line break, which cmd.exe can't take as
+// written.
+func ShellQuote(s string) (string, error) {
+	return quoteFor(runtime.GOOS, s)
+}
+
+func quoteFor(goos, s string) (string, error) {
+	if goos != "windows" {
+		return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'", nil
+	}
+
+	if strings.ContainsAny(s, "\"%\r\n") {
+		return "", fmt.Errorf("cmd.exe cannot run %q as written", s)
+	}
+
+	// a run of backslashes before the closing quote is doubled, so it
+	// stays part of the word
+	trailing := len(s) - len(strings.TrimRight(s, `\`))
+
+	return `"` + s + strings.Repeat(`\`, trailing) + `"`, nil
 }
 
 // ErrNoWALFile is FetchWAL's error for a file the WAL commit does not hold.

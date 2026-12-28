@@ -18,5 +18,6 @@ var Command = cli.Command{
 		receiveCmd,
 		restoreCmd,
 		walGetCmd,
+		walDoneCmd,
 	},
 }

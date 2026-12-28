@@ -96,8 +96,9 @@ func TestARestoreKeepsTheRestoreCommandsSettingsOutOfTheDataDirectory(t *testing
 		Latest:         func(ctx context.Context, set string) (*proto.Ref, error) { return f.index.LatestCommit(ctx, set) },
 		BaseSet:        "db-base",
 		WALSet:         "db-wal",
-		RestoreCommand: func(*proto.Ref) string { return "goback postgres wal-get %f %p" },
-		Env:            env,
+		RestoreCommand:     func(*proto.Ref) string { return "goback postgres wal-get %f %p" },
+		Env:                env,
+		RecoveryEndCommand: "goback postgres wal-done",
 	}
 
 	_, err = r.Run(f.ctx, dir)
@@ -120,7 +121,25 @@ func TestARestoreKeepsTheRestoreCommandsSettingsOutOfTheDataDirectory(t *testing
 	conf, err := os.ReadFile(filepath.Join(dir, "postgresql.auto.conf"))
 	require.NoError(t, err)
 	require.NotContains(t, string(conf), "s3cr3t")
-	require.Contains(t, string(conf), "recovery_end_command = "+confString("rm -f "+ShellQuote(path)))
+	require.Contains(t, string(conf), "recovery_end_command = 'goback postgres wal-done'")
+}
+
+func TestWordsAreQuotedForTheShellPostgresRunsCommandsIn(t *testing.T) {
+	for _, tc := range []struct{ goos, word, want string }{
+		{"linux", `it's /a b`, `'it'\''s /a b'`},
+		{"windows", `C:\Program Files\goback.exe`, `"C:\Program Files\goback.exe"`},
+		{"windows", `C:\data dir\`, `"C:\data dir\\"`},
+		{"windows", `a&b|c^d`, `"a&b|c^d"`},
+	} {
+		quoted, err := quoteFor(tc.goos, tc.word)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, quoted)
+	}
+
+	for _, word := range []string{`a"b`, `%PATH%`, "a\nb"} {
+		_, err := quoteFor("windows", word)
+		require.Error(t, err, word)
+	}
 }
 
 func TestARestoreBeforePostgres12RecoversThroughRecoveryConf(t *testing.T) {

@@ -101,6 +101,11 @@ func restoreAction(c *cli.Context) error {
 	}
 
 	if !c.Bool("copy-wal") {
+		walSet, err := postgres.ShellQuote(c.String("wal-set"))
+		if err != nil {
+			return err
+		}
+
 		goback := c.String("goback")
 		if goback == "" {
 			envFile, err := postgres.EnvFile(c.Args().First())
@@ -108,17 +113,24 @@ func restoreAction(c *cli.Context) error {
 				return err
 			}
 
-			if goback, r.Env, err = invocation(c); err != nil {
+			quoted, err := postgres.ShellQuote(envFile)
+			if err != nil {
 				return err
 			}
 
-			goback += " postgres wal-get --env-file " + postgres.ShellQuote(envFile)
+			var exe string
+			if exe, goback, r.Env, err = invocation(c); err != nil {
+				return err
+			}
+
+			goback += " postgres wal-get --env-file " + quoted
+			r.RecoveryEndCommand = strings.ReplaceAll(exe, "%", "%%") + " postgres wal-done"
 		} else {
 			goback += " postgres wal-get"
 		}
 
 		r.RestoreCommand = func(wal *proto.Ref) string {
-			return strings.ReplaceAll(goback, "%", "%%") + " --wal-set " + postgres.ShellQuote(c.String("wal-set")) + " --commit " + hex.EncodeToString(wal.Hash) + " %f %p"
+			return strings.ReplaceAll(goback+" --wal-set "+walSet, "%", "%%") + " --commit " + hex.EncodeToString(wal.Hash) + " %f %p"
 		}
 	}
 
@@ -155,16 +167,21 @@ func restoreAction(c *cli.Context) error {
 }
 
 // invocation is this binary, quoted for the shell restore_command runs in,
-// and the global flags it was started with as it is to read them: those
-// with an environment variable in env, for its env file, the others on
-// its command line.
-func invocation(c *cli.Context) (string, map[string]string, error) {
-	exe, err := os.Executable()
+// and its command line with the global flags it was started with as it is
+// to read them: those with an environment variable in env, for its env
+// file, the others on its command line.
+func invocation(c *cli.Context) (string, string, map[string]string, error) {
+	path, err := os.Executable()
 	if err != nil {
-		return "", nil, err
+		return "", "", nil, err
 	}
 
-	words := []string{postgres.ShellQuote(exe)}
+	exe, err := postgres.ShellQuote(path)
+	if err != nil {
+		return "", "", nil, err
+	}
+
+	words := []string{exe}
 	env := map[string]string{}
 
 	for c.Parent() != nil {
@@ -185,7 +202,7 @@ func invocation(c *cli.Context) (string, map[string]string, error) {
 			name, envVar, unset = firstName(f.Name), f.EnvVar, "true"
 			value = strconv.FormatBool(c.GlobalBoolT(name))
 		default:
-			return "", nil, fmt.Errorf("restore_command cannot pass on the global flag %s", f.GetName())
+			return "", "", nil, fmt.Errorf("restore_command cannot pass on the global flag %s", f.GetName())
 		}
 
 		switch {
@@ -193,17 +210,28 @@ func invocation(c *cli.Context) (string, map[string]string, error) {
 		case envVar != "":
 			env[envVar] = value
 		default:
-			words = append(words, postgres.ShellQuote("--"+name+"="+value))
+			word, err := postgres.ShellQuote("--" + name + "=" + value)
+			if err != nil {
+				return "", "", nil, err
+			}
+
+			words = append(words, word)
 		}
 	}
 
-	return strings.Join(words, " "), env, nil
+	return exe, strings.Join(words, " "), env, nil
 }
 
 // firstName is the first of a flag's names.
 func firstName(names string) string {
 	name, _, _ := strings.Cut(names, ",")
 	return strings.TrimSpace(name)
+}
+
+var walDoneCmd = cli.Command{
+	Name:   "wal-done",
+	Usage:  "Remove the settings file restore wrote for restore_command; recovery_end_command runs this in the data directory",
+	Action: func(*cli.Context) error { return postgres.RemoveEnvFile(".") },
 }
 
 var walGetCmd = cli.Command{
