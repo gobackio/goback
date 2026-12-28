@@ -39,6 +39,12 @@ var Command = cli.Command{
 			},
 		},
 		{
+			Name:   "delete-escrow",
+			Usage:  "Remove every escrowed copy of a key from the --storage store, such as a copy of a key the store does not use; takes the admin key of a store server",
+			Action: deleteEscrowAction,
+			Flags:  []cli.Flag{cli.StringFlag{Name: "key-id", Usage: "id of the key whose copies to remove, as key id or the error naming it prints"}},
+		},
+		{
 			Name:   "id",
 			Usage:  "Print a store key's id; the store and the key's escrowed copies refer to the key by this id",
 			Action: idAction,
@@ -207,6 +213,36 @@ func upload(c *cli.Context, keyID string, escrowed []byte) error {
 		KeyID  string `json:"key_id"`
 	}{"uploaded", keyID}, func() {
 		fmt.Printf("the store keeps key %s escrowed; start agents with GOBACK_PASSPHRASE and no --store-key\n", keyID)
+	})
+
+	return nil
+}
+
+func deleteEscrowAction(c *cli.Context) error {
+	keyID := c.String("key-id")
+	if keyID == "" {
+		return errors.New("--key-id is required")
+	}
+
+	repo := common.OpenRepo(c)
+	defer common.CloseRepo(repo)
+
+	deleter, ok := repo.Store.(backup.EscrowDeleter)
+	if !ok {
+		return fmt.Errorf("store %T keeps no escrowed key", repo.Store)
+	}
+
+	deleted, err := deleter.DeleteEscrowedKey(common.Context(c), keyID)
+	if err != nil {
+		return err
+	}
+
+	common.Result(struct {
+		Action  string `json:"action"`
+		KeyID   string `json:"key_id"`
+		Deleted int    `json:"deleted"`
+	}{"deleted", keyID, deleted}, func() {
+		fmt.Printf("removed %d escrowed copies of key %s\n", deleted, keyID)
 	})
 
 	return nil

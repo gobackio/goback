@@ -33,6 +33,10 @@ service Admin {
     // PutEscrowedKey keeps an escrowed copy of the store key in the
     // store's own storage, never replacing one kept before
     rpc PutEscrowedKey(PutEscrowedKeyRequest) returns (PutEscrowedKeyResponse) {}
+
+    // DeleteEscrowedKey removes every escrowed copy of one key, such as a
+    // copy of a key the store does not use
+    rpc DeleteEscrowedKey(DeleteEscrowedKeyRequest) returns (DeleteEscrowedKeyResponse) {}
 }
 
 message BackupSet {
@@ -174,3 +178,12 @@ message PutEscrowedKeyRequest {
 }
 
 message PutEscrowedKeyResponse {}
+
+message DeleteEscrowedKeyRequest {
+    string key_id = 1;
+}
+
+message DeleteEscrowedKeyResponse {
+    // how many copies were removed
+    int32 deleted = 1;
+}

@@ -19,8 +19,9 @@ const (
 )
 
 var (
-	_ backup.KeyEscrow   = (*PackStorage)(nil)
-	_ backup.FirstEscrow = (*PackStorage)(nil)
+	_ backup.KeyEscrow     = (*PackStorage)(nil)
+	_ backup.FirstEscrow   = (*PackStorage)(nil)
+	_ backup.EscrowDeleter = (*PackStorage)(nil)
 )
 
 // PutEscrowedKey implements backup.KeyEscrow. Each copy is a file of its
@@ -78,9 +79,59 @@ func (ps *PackStorage) putEscrowedKey(ctx context.Context, key backup.EscrowedKe
 	return f.Close()
 }
 
+// DeleteEscrowedKey implements backup.EscrowDeleter.
+func (ps *PackStorage) DeleteEscrowedKey(_ context.Context, keyID string) (int, error) {
+	if err := backup.CheckKeyID(keyID); err != nil {
+		return 0, err
+	}
+
+	ps.escrowMtx.Lock()
+	defer ps.escrowMtx.Unlock()
+
+	names, err := ps.escrowFiles()
+	if err != nil {
+		return 0, err
+	}
+
+	deleted := 0
+
+	for _, name := range names {
+		if path.Base(path.Dir(name)) != keyID {
+			continue
+		}
+
+		if err := ps.storage.Delete(name); err != nil && !notExist(err) {
+			return deleted, err
+		}
+
+		deleted++
+	}
+
+	return deleted, nil
+}
+
+// escrowFiles names the files of every escrowed copy, as keys/<key id>/<name>.
+func (ps *PackStorage) escrowFiles() ([]string, error) {
+	names, err := ps.storage.List(escrowExt)
+	if err != nil {
+		return nil, err
+	}
+
+	var files []string
+
+	for _, name := range names {
+		name = path.Clean(strings.ReplaceAll(name, "\\", "/"))
+		if strings.HasPrefix(name, escrowDir+"/") {
+			files = append(files, name)
+		}
+	}
+
+	return files, nil
+}
+
 // EscrowedKeys implements backup.KeyEscrow.
 func (ps *PackStorage) EscrowedKeys(context.Context) ([]backup.EscrowedKey, error) {
-	names, err := ps.storage.List(escrowExt)
+	names, err := ps.escrowFiles()
 	if err != nil {
 		return nil, err
 	}
@@ -88,10 +139,6 @@ func (ps *PackStorage) EscrowedKeys(context.Context) ([]backup.EscrowedKey, erro
 	var kept []backup.EscrowedKey
 
 	for _, name := range names {
-		name = path.Clean(strings.ReplaceAll(name, "\\", "/"))
-		if !strings.HasPrefix(name, escrowDir+"/") {
-			continue
-		}
 
 		escrowed, err := ps.readFile(name)
 		if err != nil {

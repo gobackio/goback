@@ -1074,6 +1074,17 @@ func (r *Client) PutEscrowedKey(ctx context.Context, key backup.EscrowedKey) err
 	return err
 }
 
+// DeleteEscrowedKey implements backup.EscrowDeleter through the server's
+// Admin service, for the admin key only.
+func (r *Client) DeleteEscrowedKey(ctx context.Context, keyID string) (int, error) {
+	response, err := r.admin.DeleteEscrowedKey(r.outgoing(ctx), &adminpb.DeleteEscrowedKeyRequest{KeyId: keyID})
+	if err != nil {
+		return 0, err
+	}
+
+	return int(response.GetDeleted()), nil
+}
+
 // StorePolicy implements backup.PolicySource through the server's Admin
 // service: nil while the operator never set a policy, or for a server
 // that keeps none and serves no Admin service.

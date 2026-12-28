@@ -382,6 +382,35 @@ func TestTheBackupKeyEscrowsTheStoreKeyOnlyWhereTheStoreKeepsNoCopyOfIt(t *testi
 	require.ElementsMatch(t, []backup.EscrowedKey{first, second}, kept)
 }
 
+func TestOnlyTheAdminKeyDeletesAnEscrowedKeyTheBackupKeyPlanted(t *testing.T) {
+	ctx := context.Background()
+	addr := servedWithKeys(t, "admin")
+	agent, _ := clientWith(t, addr, "backup")
+	operator, _ := clientWith(t, addr, "admin")
+
+	planted, err := storekey.Generate("s1")
+	require.NoError(t, err)
+	require.NoError(t, agent.PutEscrowedKey(ctx, escrowedCopy(t, planted, "correct horse")))
+
+	key, err := storekey.Generate("s1")
+	require.NoError(t, err)
+	held := escrowedCopy(t, key, "correct horse")
+	require.Error(t, operator.PutEscrowedKey(ctx, held))
+
+	_, err = agent.DeleteEscrowedKey(ctx, planted.IDString())
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	deleted, err := operator.DeleteEscrowedKey(ctx, planted.IDString())
+	require.NoError(t, err)
+	require.Equal(t, 1, deleted)
+
+	require.NoError(t, operator.PutEscrowedKey(ctx, held))
+
+	kept, err := agent.EscrowedKeys(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []backup.EscrowedKey{held}, kept)
+}
+
 func TestTheBackupKeyLengthensASetsRetentionAndNeverShortensIt(t *testing.T) {
 	ctx := context.Background()
 	repo, agent, operator := serving(t, ctx)

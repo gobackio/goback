@@ -1140,6 +1140,95 @@ func (*PutEscrowedKeyResponse) Descriptor() ([]byte, []int) {
 	return file_admin_admin_proto_rawDescGZIP(), []int{20}
 }
 
+type DeleteEscrowedKeyRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	KeyId         string                 `protobuf:"bytes,1,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteEscrowedKeyRequest) Reset() {
+	*x = DeleteEscrowedKeyRequest{}
+	mi := &file_admin_admin_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteEscrowedKeyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteEscrowedKeyRequest) ProtoMessage() {}
+
+func (x *DeleteEscrowedKeyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_admin_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteEscrowedKeyRequest.ProtoReflect.Descriptor instead.
+func (*DeleteEscrowedKeyRequest) Descriptor() ([]byte, []int) {
+	return file_admin_admin_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *DeleteEscrowedKeyRequest) GetKeyId() string {
+	if x != nil {
+		return x.KeyId
+	}
+	return ""
+}
+
+type DeleteEscrowedKeyResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// how many copies were removed
+	Deleted       int32 `protobuf:"varint,1,opt,name=deleted,proto3" json:"deleted,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteEscrowedKeyResponse) Reset() {
+	*x = DeleteEscrowedKeyResponse{}
+	mi := &file_admin_admin_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteEscrowedKeyResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteEscrowedKeyResponse) ProtoMessage() {}
+
+func (x *DeleteEscrowedKeyResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_admin_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteEscrowedKeyResponse.ProtoReflect.Descriptor instead.
+func (*DeleteEscrowedKeyResponse) Descriptor() ([]byte, []int) {
+	return file_admin_admin_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *DeleteEscrowedKeyResponse) GetDeleted() int32 {
+	if x != nil {
+		return x.Deleted
+	}
+	return 0
+}
+
 var File_admin_admin_proto protoreflect.FileDescriptor
 
 const file_admin_admin_proto_rawDesc = "" +
@@ -1215,7 +1304,11 @@ const file_admin_admin_proto_rawDesc = "" +
 	"\x15PutEscrowedKeyRequest\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12\x1a\n" +
 	"\bescrowed\x18\x02 \x01(\tR\bescrowed\"\x18\n" +
-	"\x16PutEscrowedKeyResponse2\xb7\x05\n" +
+	"\x16PutEscrowedKeyResponse\"1\n" +
+	"\x18DeleteEscrowedKeyRequest\x12\x15\n" +
+	"\x06key_id\x18\x01 \x01(\tR\x05keyId\"5\n" +
+	"\x19DeleteEscrowedKeyResponse\x12\x18\n" +
+	"\adeleted\x18\x01 \x01(\x05R\adeleted2\x91\x06\n" +
 	"\x05Admin\x12=\n" +
 	"\bListSets\x12\x16.admin.ListSetsRequest\x1a\x17.admin.ListSetsResponse\"\x00\x12@\n" +
 	"\tDeleteSet\x12\x17.admin.DeleteSetRequest\x1a\x18.admin.DeleteSetResponse\"\x00\x12F\n" +
@@ -1226,7 +1319,8 @@ const file_admin_admin_proto_rawDesc = "" +
 	"\fSetRetention\x12\x1a.admin.SetRetentionRequest\x1a\x10.admin.Retention\"\x00\x127\n" +
 	"\x06Retire\x12\x14.admin.RetireRequest\x1a\x15.admin.RetireResponse\"\x00\x12O\n" +
 	"\x0eCollectGarbage\x12\x1c.admin.CollectGarbageRequest\x1a\x1d.admin.CollectGarbageResponse\"\x00\x12O\n" +
-	"\x0ePutEscrowedKey\x12\x1c.admin.PutEscrowedKeyRequest\x1a\x1d.admin.PutEscrowedKeyResponse\"\x00B(Z&github.com/gobackio/goback/proto/adminb\x06proto3"
+	"\x0ePutEscrowedKey\x12\x1c.admin.PutEscrowedKeyRequest\x1a\x1d.admin.PutEscrowedKeyResponse\"\x00\x12X\n" +
+	"\x11DeleteEscrowedKey\x12\x1f.admin.DeleteEscrowedKeyRequest\x1a .admin.DeleteEscrowedKeyResponse\"\x00B(Z&github.com/gobackio/goback/proto/adminb\x06proto3"
 
 var (
 	file_admin_admin_proto_rawDescOnce sync.Once
@@ -1240,34 +1334,36 @@ func file_admin_admin_proto_rawDescGZIP() []byte {
 	return file_admin_admin_proto_rawDescData
 }
 
-var file_admin_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
+var file_admin_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
 var file_admin_admin_proto_goTypes = []any{
-	(*BackupSet)(nil),              // 0: admin.BackupSet
-	(*ListSetsRequest)(nil),        // 1: admin.ListSetsRequest
-	(*ListSetsResponse)(nil),       // 2: admin.ListSetsResponse
-	(*DeleteSetRequest)(nil),       // 3: admin.DeleteSetRequest
-	(*DeleteSetResponse)(nil),      // 4: admin.DeleteSetResponse
-	(*UndeleteSetRequest)(nil),     // 5: admin.UndeleteSetRequest
-	(*UndeleteSetResponse)(nil),    // 6: admin.UndeleteSetResponse
-	(*StorePolicy)(nil),            // 7: admin.StorePolicy
-	(*GetStorePolicyRequest)(nil),  // 8: admin.GetStorePolicyRequest
-	(*SetStorePolicyRequest)(nil),  // 9: admin.SetStorePolicyRequest
-	(*RetentionBracket)(nil),       // 10: admin.RetentionBracket
-	(*RetentionPolicy)(nil),        // 11: admin.RetentionPolicy
-	(*Retention)(nil),              // 12: admin.Retention
-	(*GetRetentionRequest)(nil),    // 13: admin.GetRetentionRequest
-	(*SetRetentionRequest)(nil),    // 14: admin.SetRetentionRequest
-	(*RetireRequest)(nil),          // 15: admin.RetireRequest
-	(*RetireResponse)(nil),         // 16: admin.RetireResponse
-	(*CollectGarbageRequest)(nil),  // 17: admin.CollectGarbageRequest
-	(*CollectGarbageResponse)(nil), // 18: admin.CollectGarbageResponse
-	(*PutEscrowedKeyRequest)(nil),  // 19: admin.PutEscrowedKeyRequest
-	(*PutEscrowedKeyResponse)(nil), // 20: admin.PutEscrowedKeyResponse
-	(*timestamppb.Timestamp)(nil),  // 21: google.protobuf.Timestamp
+	(*BackupSet)(nil),                 // 0: admin.BackupSet
+	(*ListSetsRequest)(nil),           // 1: admin.ListSetsRequest
+	(*ListSetsResponse)(nil),          // 2: admin.ListSetsResponse
+	(*DeleteSetRequest)(nil),          // 3: admin.DeleteSetRequest
+	(*DeleteSetResponse)(nil),         // 4: admin.DeleteSetResponse
+	(*UndeleteSetRequest)(nil),        // 5: admin.UndeleteSetRequest
+	(*UndeleteSetResponse)(nil),       // 6: admin.UndeleteSetResponse
+	(*StorePolicy)(nil),               // 7: admin.StorePolicy
+	(*GetStorePolicyRequest)(nil),     // 8: admin.GetStorePolicyRequest
+	(*SetStorePolicyRequest)(nil),     // 9: admin.SetStorePolicyRequest
+	(*RetentionBracket)(nil),          // 10: admin.RetentionBracket
+	(*RetentionPolicy)(nil),           // 11: admin.RetentionPolicy
+	(*Retention)(nil),                 // 12: admin.Retention
+	(*GetRetentionRequest)(nil),       // 13: admin.GetRetentionRequest
+	(*SetRetentionRequest)(nil),       // 14: admin.SetRetentionRequest
+	(*RetireRequest)(nil),             // 15: admin.RetireRequest
+	(*RetireResponse)(nil),            // 16: admin.RetireResponse
+	(*CollectGarbageRequest)(nil),     // 17: admin.CollectGarbageRequest
+	(*CollectGarbageResponse)(nil),    // 18: admin.CollectGarbageResponse
+	(*PutEscrowedKeyRequest)(nil),     // 19: admin.PutEscrowedKeyRequest
+	(*PutEscrowedKeyResponse)(nil),    // 20: admin.PutEscrowedKeyResponse
+	(*DeleteEscrowedKeyRequest)(nil),  // 21: admin.DeleteEscrowedKeyRequest
+	(*DeleteEscrowedKeyResponse)(nil), // 22: admin.DeleteEscrowedKeyResponse
+	(*timestamppb.Timestamp)(nil),     // 23: google.protobuf.Timestamp
 }
 var file_admin_admin_proto_depIdxs = []int32{
 	0,  // 0: admin.ListSetsResponse.sets:type_name -> admin.BackupSet
-	21, // 1: admin.StorePolicy.key_acknowledged_at:type_name -> google.protobuf.Timestamp
+	23, // 1: admin.StorePolicy.key_acknowledged_at:type_name -> google.protobuf.Timestamp
 	10, // 2: admin.RetentionPolicy.brackets:type_name -> admin.RetentionBracket
 	11, // 3: admin.Retention.policy:type_name -> admin.RetentionPolicy
 	11, // 4: admin.Retention.effective:type_name -> admin.RetentionPolicy
@@ -1282,18 +1378,20 @@ var file_admin_admin_proto_depIdxs = []int32{
 	15, // 13: admin.Admin.Retire:input_type -> admin.RetireRequest
 	17, // 14: admin.Admin.CollectGarbage:input_type -> admin.CollectGarbageRequest
 	19, // 15: admin.Admin.PutEscrowedKey:input_type -> admin.PutEscrowedKeyRequest
-	2,  // 16: admin.Admin.ListSets:output_type -> admin.ListSetsResponse
-	4,  // 17: admin.Admin.DeleteSet:output_type -> admin.DeleteSetResponse
-	6,  // 18: admin.Admin.UndeleteSet:output_type -> admin.UndeleteSetResponse
-	7,  // 19: admin.Admin.GetStorePolicy:output_type -> admin.StorePolicy
-	7,  // 20: admin.Admin.SetStorePolicy:output_type -> admin.StorePolicy
-	12, // 21: admin.Admin.GetRetention:output_type -> admin.Retention
-	12, // 22: admin.Admin.SetRetention:output_type -> admin.Retention
-	16, // 23: admin.Admin.Retire:output_type -> admin.RetireResponse
-	18, // 24: admin.Admin.CollectGarbage:output_type -> admin.CollectGarbageResponse
-	20, // 25: admin.Admin.PutEscrowedKey:output_type -> admin.PutEscrowedKeyResponse
-	16, // [16:26] is the sub-list for method output_type
-	6,  // [6:16] is the sub-list for method input_type
+	21, // 16: admin.Admin.DeleteEscrowedKey:input_type -> admin.DeleteEscrowedKeyRequest
+	2,  // 17: admin.Admin.ListSets:output_type -> admin.ListSetsResponse
+	4,  // 18: admin.Admin.DeleteSet:output_type -> admin.DeleteSetResponse
+	6,  // 19: admin.Admin.UndeleteSet:output_type -> admin.UndeleteSetResponse
+	7,  // 20: admin.Admin.GetStorePolicy:output_type -> admin.StorePolicy
+	7,  // 21: admin.Admin.SetStorePolicy:output_type -> admin.StorePolicy
+	12, // 22: admin.Admin.GetRetention:output_type -> admin.Retention
+	12, // 23: admin.Admin.SetRetention:output_type -> admin.Retention
+	16, // 24: admin.Admin.Retire:output_type -> admin.RetireResponse
+	18, // 25: admin.Admin.CollectGarbage:output_type -> admin.CollectGarbageResponse
+	20, // 26: admin.Admin.PutEscrowedKey:output_type -> admin.PutEscrowedKeyResponse
+	22, // 27: admin.Admin.DeleteEscrowedKey:output_type -> admin.DeleteEscrowedKeyResponse
+	17, // [17:28] is the sub-list for method output_type
+	6,  // [6:17] is the sub-list for method input_type
 	6,  // [6:6] is the sub-list for extension type_name
 	6,  // [6:6] is the sub-list for extension extendee
 	0,  // [0:6] is the sub-list for field type_name
@@ -1311,7 +1409,7 @@ func file_admin_admin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_admin_admin_proto_rawDesc), len(file_admin_admin_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   21,
+			NumMessages:   23,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

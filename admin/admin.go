@@ -170,6 +170,21 @@ func (s *Server) PutEscrowedKey(ctx context.Context, request *pb.PutEscrowedKeyR
 	return &pb.PutEscrowedKeyResponse{}, nil
 }
 
+// DeleteEscrowedKey implements pb.AdminServer.
+func (s *Server) DeleteEscrowedKey(ctx context.Context, request *pb.DeleteEscrowedKeyRequest) (*pb.DeleteEscrowedKeyResponse, error) {
+	deleter, ok := s.Escrow.(backup.EscrowDeleter)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "this store deletes no escrowed key")
+	}
+
+	deleted, err := deleter.DeleteEscrowedKey(ctx, request.KeyId)
+	if err != nil {
+		return nil, Status(err)
+	}
+
+	return &pb.DeleteEscrowedKeyResponse{Deleted: int32(deleted)}, nil
+}
+
 // GetRetention implements pb.AdminServer.
 func (s *Server) GetRetention(ctx context.Context, request *pb.GetRetentionRequest) (*pb.Retention, error) {
 	return s.retention(ctx, request.Set)

@@ -37,12 +37,22 @@ type EscrowedKey struct {
 // Validate reports ErrInvalidEscrow unless the key has a key id and is an
 // armored age file of at most MaxEscrow bytes.
 func (k EscrowedKey) Validate() error {
-	if _, err := hex.DecodeString(k.KeyID); err != nil || k.KeyID == "" {
-		return fmt.Errorf("%w: key id %q", ErrInvalidEscrow, k.KeyID)
+	if err := CheckKeyID(k.KeyID); err != nil {
+		return err
 	}
 
 	if len(k.Escrowed) > MaxEscrow || !bytes.HasPrefix(bytes.TrimSpace(k.Escrowed), []byte(armor.Header)) {
 		return fmt.Errorf("%w: an armored age file of at most %d bytes is expected", ErrInvalidEscrow, MaxEscrow)
+	}
+
+	return nil
+}
+
+// CheckKeyID reports ErrInvalidEscrow unless id is a key id: hex, and not
+// empty.
+func CheckKeyID(id string) error {
+	if _, err := hex.DecodeString(id); err != nil || id == "" {
+		return fmt.Errorf("%w: key id %q", ErrInvalidEscrow, id)
 	}
 
 	return nil
@@ -63,6 +73,14 @@ type FirstEscrow interface {
 	// that key, and is ErrKeyEscrowed otherwise; putting the copy kept
 	// again changes nothing. Of copies put at once, one is first.
 	PutFirstEscrowedKey(ctx context.Context, key EscrowedKey) error
+}
+
+// EscrowDeleter removes the escrowed copies of a key, such as one planted
+// before the store key was escrowed, so the store key can be.
+type EscrowDeleter interface {
+	// DeleteEscrowedKey removes every copy of the key keyID and returns
+	// how many it removed.
+	DeleteEscrowedKey(ctx context.Context, keyID string) (int, error)
 }
 
 // EscrowLister reads the escrowed copies of a store's key.

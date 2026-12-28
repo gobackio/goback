@@ -19,16 +19,17 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	Admin_ListSets_FullMethodName       = "/admin.Admin/ListSets"
-	Admin_DeleteSet_FullMethodName      = "/admin.Admin/DeleteSet"
-	Admin_UndeleteSet_FullMethodName    = "/admin.Admin/UndeleteSet"
-	Admin_GetStorePolicy_FullMethodName = "/admin.Admin/GetStorePolicy"
-	Admin_SetStorePolicy_FullMethodName = "/admin.Admin/SetStorePolicy"
-	Admin_GetRetention_FullMethodName   = "/admin.Admin/GetRetention"
-	Admin_SetRetention_FullMethodName   = "/admin.Admin/SetRetention"
-	Admin_Retire_FullMethodName         = "/admin.Admin/Retire"
-	Admin_CollectGarbage_FullMethodName = "/admin.Admin/CollectGarbage"
-	Admin_PutEscrowedKey_FullMethodName = "/admin.Admin/PutEscrowedKey"
+	Admin_ListSets_FullMethodName          = "/admin.Admin/ListSets"
+	Admin_DeleteSet_FullMethodName         = "/admin.Admin/DeleteSet"
+	Admin_UndeleteSet_FullMethodName       = "/admin.Admin/UndeleteSet"
+	Admin_GetStorePolicy_FullMethodName    = "/admin.Admin/GetStorePolicy"
+	Admin_SetStorePolicy_FullMethodName    = "/admin.Admin/SetStorePolicy"
+	Admin_GetRetention_FullMethodName      = "/admin.Admin/GetRetention"
+	Admin_SetRetention_FullMethodName      = "/admin.Admin/SetRetention"
+	Admin_Retire_FullMethodName            = "/admin.Admin/Retire"
+	Admin_CollectGarbage_FullMethodName    = "/admin.Admin/CollectGarbage"
+	Admin_PutEscrowedKey_FullMethodName    = "/admin.Admin/PutEscrowedKey"
+	Admin_DeleteEscrowedKey_FullMethodName = "/admin.Admin/DeleteEscrowedKey"
 )
 
 // AdminClient is the client API for Admin service.
@@ -58,6 +59,9 @@ type AdminClient interface {
 	// PutEscrowedKey keeps an escrowed copy of the store key in the
 	// store's own storage, never replacing one kept before
 	PutEscrowedKey(ctx context.Context, in *PutEscrowedKeyRequest, opts ...grpc.CallOption) (*PutEscrowedKeyResponse, error)
+	// DeleteEscrowedKey removes every escrowed copy of one key, such as a
+	// copy of a key the store does not use
+	DeleteEscrowedKey(ctx context.Context, in *DeleteEscrowedKeyRequest, opts ...grpc.CallOption) (*DeleteEscrowedKeyResponse, error)
 }
 
 type adminClient struct {
@@ -168,6 +172,16 @@ func (c *adminClient) PutEscrowedKey(ctx context.Context, in *PutEscrowedKeyRequ
 	return out, nil
 }
 
+func (c *adminClient) DeleteEscrowedKey(ctx context.Context, in *DeleteEscrowedKeyRequest, opts ...grpc.CallOption) (*DeleteEscrowedKeyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeleteEscrowedKeyResponse)
+	err := c.cc.Invoke(ctx, Admin_DeleteEscrowedKey_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AdminServer is the server API for Admin service.
 // All implementations must embed UnimplementedAdminServer
 // for forward compatibility.
@@ -195,6 +209,9 @@ type AdminServer interface {
 	// PutEscrowedKey keeps an escrowed copy of the store key in the
 	// store's own storage, never replacing one kept before
 	PutEscrowedKey(context.Context, *PutEscrowedKeyRequest) (*PutEscrowedKeyResponse, error)
+	// DeleteEscrowedKey removes every escrowed copy of one key, such as a
+	// copy of a key the store does not use
+	DeleteEscrowedKey(context.Context, *DeleteEscrowedKeyRequest) (*DeleteEscrowedKeyResponse, error)
 	mustEmbedUnimplementedAdminServer()
 }
 
@@ -234,6 +251,9 @@ func (UnimplementedAdminServer) CollectGarbage(context.Context, *CollectGarbageR
 }
 func (UnimplementedAdminServer) PutEscrowedKey(context.Context, *PutEscrowedKeyRequest) (*PutEscrowedKeyResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method PutEscrowedKey not implemented")
+}
+func (UnimplementedAdminServer) DeleteEscrowedKey(context.Context, *DeleteEscrowedKeyRequest) (*DeleteEscrowedKeyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteEscrowedKey not implemented")
 }
 func (UnimplementedAdminServer) mustEmbedUnimplementedAdminServer() {}
 func (UnimplementedAdminServer) testEmbeddedByValue()               {}
@@ -436,6 +456,24 @@ func _Admin_PutEscrowedKey_Handler(srv interface{}, ctx context.Context, dec fun
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Admin_DeleteEscrowedKey_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteEscrowedKeyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AdminServer).DeleteEscrowedKey(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Admin_DeleteEscrowedKey_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AdminServer).DeleteEscrowedKey(ctx, req.(*DeleteEscrowedKeyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Admin_ServiceDesc is the grpc.ServiceDesc for Admin service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -482,6 +520,10 @@ var Admin_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "PutEscrowedKey",
 			Handler:    _Admin_PutEscrowedKey_Handler,
+		},
+		{
+			MethodName: "DeleteEscrowedKey",
+			Handler:    _Admin_DeleteEscrowedKey_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -379,6 +379,16 @@ func (x *Index) PutFirstEscrowedKey(ctx context.Context, key backup.EscrowedKey)
 	return escrow.PutFirstEscrowedKey(ctx, key)
 }
 
+// DeleteEscrowedKey implements backup.EscrowDeleter when the store does.
+func (x *Index) DeleteEscrowedKey(ctx context.Context, keyID string) (int, error) {
+	escrow, ok := storeAs[backup.EscrowDeleter](x.ObjectStore)
+	if !ok {
+		return 0, backup.ErrNotImplemented
+	}
+
+	return escrow.DeleteEscrowedKey(ctx, keyID)
+}
+
 // EscrowedKeys implements backup.KeyEscrow when the store does.
 func (x *Index) EscrowedKeys(ctx context.Context) ([]backup.EscrowedKey, error) {
 	escrow, ok := storeAs[backup.KeyEscrow](x.ObjectStore)

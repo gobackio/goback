@@ -113,6 +113,39 @@ func TestAFirstEscrowedCopyIsKeptOnlyWhileTheStoreKeepsNoneOfItsKey(t *testing.T
 	require.ErrorIs(t, store.PutFirstEscrowedKey(ctx, escrowed(t, other, "correct horse")), backup.ErrOtherKeyEscrowed)
 }
 
+func TestDeletingAnEscrowedKeyRemovesEveryCopyOfItAndNoOther(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store := bucketPack(t, dir)
+
+	planted, err := storekey.Generate("s1")
+	require.NoError(t, err)
+	require.NoError(t, store.PutEscrowedKey(ctx, escrowed(t, planted, "correct horse")))
+	require.NoError(t, store.PutEscrowedKey(ctx, escrowed(t, planted, "battery staple")))
+
+	key, err := storekey.Generate("s1")
+	require.NoError(t, err)
+	held := escrowed(t, key, "correct horse")
+	require.ErrorIs(t, store.PutEscrowedKey(ctx, held), backup.ErrOtherKeyEscrowed)
+
+	deleted, err := store.DeleteEscrowedKey(ctx, key.IDString())
+	require.NoError(t, err)
+	require.Zero(t, deleted)
+
+	deleted, err = store.DeleteEscrowedKey(ctx, planted.IDString())
+	require.NoError(t, err)
+	require.Equal(t, 2, deleted)
+
+	require.NoError(t, store.PutEscrowedKey(ctx, held))
+
+	_, err = store.DeleteEscrowedKey(ctx, "../keys")
+	require.ErrorIs(t, err, backup.ErrInvalidEscrow)
+
+	kept, err := bucketPack(t, dir).EscrowedKeys(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []backup.EscrowedKey{held}, kept)
+}
+
 type escrowIndex struct {
 	*memIndex
 	backup.KeyEscrow
