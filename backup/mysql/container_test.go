@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -127,6 +128,31 @@ func (c *mysqlContainer) insert(phase string) {
 	}
 
 	c.sql(b.String())
+}
+
+// tick waits for the server's clock to pass into its next second and
+// returns a moment just into it, between the binlog events written before
+// and after it.
+func (c *mysqlContainer) tick() time.Time {
+	c.t.Helper()
+
+	start := c.second()
+	for {
+		if now := c.second(); now > start {
+			return time.Unix(now, 0).Add(10 * time.Millisecond)
+		}
+
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func (c *mysqlContainer) second() int64 {
+	c.t.Helper()
+
+	now, err := strconv.ParseInt(c.sql("SELECT UNIX_TIMESTAMP()"), 10, 64)
+	require.NoError(c.t, err)
+
+	return now
 }
 
 func (c *mysqlContainer) rows() string {

@@ -315,8 +315,8 @@ func receiveRoundTrip(t *testing.T, version, replayImage, reset string) {
 	s.db.insert("after")
 	s.caughtUp()
 
-	at := tick()
-	tick()
+	at := s.db.tick()
+	s.db.tick()
 	s.db.insert("late")
 
 	commit := s.caughtUp()
