@@ -1464,7 +1464,7 @@ func (x *Index) reIndex(ctx context.Context, report *backup.ReIndexReport) error
 	}
 
 	for setID, refs := range touched {
-		if err := x.pruneRefs(ctx, setID, refs); err != nil {
+		if err := x.pruneRefs(ctx, setID, refs); err != nil && !errors.Is(err, errPruneDeferred) {
 			return err
 		}
 

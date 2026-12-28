@@ -233,6 +233,7 @@ func TestPostgres(t *testing.T) {
 		"RebuildAfterANameWasTakenAgain":   TestARebuildAfterADeletedSetsNameWasTakenAgainLeavesTheNewSetLive,
 		"RecreatedSetNameScope":            TestARecreatedSetTakesItsNameUnlessTheDatabasesOwnConstraintSaysAnotherSetHoldsIt,
 		"PagingReusedName":                 TestPagingSetsReachesEverySetOfAReusedName,
+		"DeferredPruneStaysPending":        TestAPruneTheSetKeptOutrunningStaysPendingForTheNextRetirement,
 		"GivenUpCommitIsNotKeptAgain":      TestARetirementFinishesACommitAnEarlierEvaluationKeptAfterItsTombstoneWentOut,
 		"ReIndexReproducesRanges":          TestReIndexReproducesRanges,
 		"PresenceFilterNeverLands":         TestPresenceFilterNeverLandsOnATombstonedCommit,

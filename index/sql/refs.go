@@ -111,9 +111,12 @@ func (x *Index) pruneRefs(ctx context.Context, setID int64, tombstoned [][]byte)
 		}
 	}
 
-	// the set keeps taking commits: the next retirement prunes what is left
-	return nil
+	return errPruneDeferred
 }
+
+// errPruneDeferred is pruneRefs' answer when the set kept taking commits
+// while it looked, so what is left waits for the next prune.
+var errPruneDeferred = errors.New("the set kept taking commits while its refs were pruned")
 
 // setCommits returns the set's live commits in receipt order, and when each
 // of its tombstoned commits that marked names was received.

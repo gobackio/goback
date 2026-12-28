@@ -1450,7 +1450,10 @@ func (x *Index) prunePending(ctx context.Context, setID int64, since time.Time) 
 		covered[string(row.Ref)] = true
 	}
 
-	if err := x.pruneRefs(ctx, setID, refs); err != nil {
+	// a deferred prune keeps the marker, so the next retirement prunes again
+	if err := x.pruneRefs(ctx, setID, refs); errors.Is(err, errPruneDeferred) {
+		return nil
+	} else if err != nil {
 		return err
 	}
 

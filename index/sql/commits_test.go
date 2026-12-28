@@ -1395,6 +1395,58 @@ func TestRetiringKeepsTheRefsOfACommitThatLandsWhileItWalks(t *testing.T) {
 	require.True(t, held, "a ref a live commit holds was dropped")
 }
 
+func TestAPruneTheSetKeptOutrunningStaysPendingForTheNextRetirement(t *testing.T) {
+	f := newFixture(t)
+
+	shared := f.file("shared.txt", "shared")
+	f.commit("world", f.tree(shared), false)
+	require.NoError(t, f.x.SetPolicy(f.ctx, "world", &retention.Policy{KeepLast: 2}))
+	f.advance(time.Hour)
+	kept := f.tree(f.file("b.txt", "two"))
+	f.commit("world", kept, false)
+	f.advance(time.Hour)
+	f.commit("world", f.tree(f.file("c.txt", "three")), false)
+
+	// each walk of the live commits sees another one land
+	var land func(n int) func()
+	land = func(n int) func() {
+		return func() {
+			if n == 0 {
+				return
+			}
+
+			f.advance(time.Hour)
+			tree := f.tree(f.file(fmt.Sprintf("landed-%d.txt", n), "landed"))
+			f.commit("world", tree, false)
+			f.store.beforeGet[string(tree.Ref().Hash)] = land(n - 1)
+		}
+	}
+	f.store.beforeGet = map[string]func(){string(kept.Ref().Hash): land(planAttempts)}
+
+	_, err := f.x.Retire(f.ctx, f.clock)
+	require.NoError(t, err)
+
+	pending := func() bool {
+		s, err := f.x.client.Set.Get(f.ctx, f.setID("world"))
+		require.NoError(t, err)
+
+		return s.PrunePendingSince != nil
+	}
+
+	require.True(t, pending())
+	held, err := f.x.client.SetRef.Query().Where(setref.Ref(shared.Ref.Hash)).Exist(f.ctx)
+	require.NoError(t, err)
+	require.True(t, held)
+
+	_, err = f.x.Retire(f.ctx, f.clock)
+	require.NoError(t, err)
+	require.False(t, pending())
+
+	held, err = f.x.client.SetRef.Query().Where(setref.Ref(shared.Ref.Hash)).Exist(f.ctx)
+	require.NoError(t, err)
+	require.False(t, held, "the next retirement pruned what only the retired commit reached")
+}
+
 func TestReIndexPlacesACommitReceivedWithTheSetsNewestJustAfterIt(t *testing.T) {
 	f := newFixture(t)
 
