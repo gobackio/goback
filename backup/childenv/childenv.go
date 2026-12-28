@@ -34,9 +34,10 @@ func Withhold(names ...string) {
 // variables Withhold names, and without GOBACK_STORAGE, GOBACK_INDEX and
 // GOBACK_POSTGRES_DBNAME when they carry a credential: a URL with a user
 // part, such as a store server's api key or a database password, or a
-// password= keyword. Set it as an exec.Cmd's Env, appending what the
-// program needs.
-func Environ() []string {
+// password= keyword. The withheld variables whose names start with one of
+// own, those the program reads for itself, stay in. Set it as an
+// exec.Cmd's Env, appending what the program needs.
+func Environ(own ...string) []string {
 	withheldMtx.Lock()
 	held := slices.Clone(withheld)
 	withheldMtx.Unlock()
@@ -45,9 +46,15 @@ func Environ() []string {
 
 	for _, kv := range os.Environ() {
 		name, value, _ := strings.Cut(kv, "=")
-		if !secret(name, value) && !slices.ContainsFunc(held, func(h string) bool { return sameName(name, h) }) {
-			env = append(env, kv)
+		if secret(name, value) {
+			continue
 		}
+
+		if slices.ContainsFunc(held, func(h string) bool { return sameName(name, h) }) && !slices.ContainsFunc(own, func(prefix string) bool { return hasPrefix(name, prefix) }) {
+			continue
+		}
+
+		env = append(env, kv)
 	}
 
 	return env
@@ -75,6 +82,10 @@ func sameName(a, b string) bool {
 	}
 
 	return a == b
+}
+
+func hasPrefix(name, prefix string) bool {
+	return len(name) >= len(prefix) && sameName(name[:len(prefix)], prefix)
 }
 
 // credential reports whether a location holds a user part before its host,

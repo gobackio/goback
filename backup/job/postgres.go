@@ -76,7 +76,7 @@ func PostgresBase(ctx context.Context, env *Env, s PostgresBaseSettings) (*backu
 
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Stderr = stderr
-	cmd.Env = childenv.Environ()
+	cmd.Env = childenv.Environ("PG")
 
 	if password != "" {
 		cmd.Env = append(cmd.Env, "PGPASSWORD="+password)

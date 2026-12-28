@@ -297,7 +297,7 @@ func Check(ctx context.Context, connString, pgBasebackup, slot string, allowUnca
 // server at version, or nothing.
 func checkBasebackup(ctx context.Context, program string, version int) string {
 	cmd := exec.CommandContext(ctx, program, "--version")
-	cmd.Env = childenv.Environ()
+	cmd.Env = childenv.Environ("PG")
 
 	out, err := cmd.Output()
 	if err != nil {

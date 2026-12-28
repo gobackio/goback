@@ -35,6 +35,22 @@ func TestEnvironLeavesOutWhatWasWithheld(t *testing.T) {
 	require.NotContains(t, env, "AWS_SECRET_ACCESS_KEY=bucket-secret")
 }
 
+func TestAProgramKeepsTheWithheldVariablesItReadsForItself(t *testing.T) {
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "bucket-secret")
+	t.Setenv("PGPASSWORD", "db-secret")
+	t.Setenv("GOBACK_PASSPHRASE", "passphrase")
+
+	t.Cleanup(func() { withheld = nil })
+	Withhold("AWS_SECRET_ACCESS_KEY", "PGPASSWORD")
+
+	env := Environ("PG", "GOBACK")
+	require.Contains(t, env, "PGPASSWORD=db-secret")
+	require.NotContains(t, env, "AWS_SECRET_ACCESS_KEY=bucket-secret")
+	require.NotContains(t, env, "GOBACK_PASSPHRASE=passphrase", "a secret stays out whatever the program reads")
+
+	require.NotContains(t, Environ(), "PGPASSWORD=db-secret")
+}
+
 func TestEnvironKeepsLocationsWithoutACredential(t *testing.T) {
 	t.Setenv("GOBACK_STORAGE", "gs://bucket/a@b")
 	t.Setenv("GOBACK_INDEX", "/var/lib/goback")

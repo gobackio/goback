@@ -45,7 +45,7 @@ func (e *Exec) stderr() io.Writer {
 func (e *Exec) command(ctx context.Context, program string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, program, e.args(args...)...)
 	cmd.Stderr = e.stderr()
-	cmd.Env = childenv.Environ()
+	cmd.Env = childenv.Environ("MYSQL")
 
 	return cmd
 }
