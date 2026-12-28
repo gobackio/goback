@@ -1460,10 +1460,11 @@ func (r *Server) CommitInfo(ctx context.Context, request *proto.CommitInfoReques
 
 // Put implements proto.StoreServer.
 func (r *Server) Put(ctx context.Context, request *proto.PutRequest) (*proto.PutResponse, error) {
-	objects, err := received(request.GetObject())
+	objects, release, err := received(ctx, request.GetObject())
 	if err != nil {
 		return nil, ToStatus(err)
 	}
+	defer release()
 
 	receipt, err := r.store.Put(ctx, Upload{Object: objects[0], Ref: request.Ref, Assumed: request.AssumedRefs})
 	if err != nil {
@@ -1478,29 +1479,59 @@ func (r *Server) Put(ctx context.Context, request *proto.PutRequest) (*proto.Put
 	return &proto.PutResponse{Ref: receipt.Ref, Object: stored, Missing: receipt.Missing}, nil
 }
 
-// received decodes the objects a client sent; each keeps what it came as
-// for its Stored.
-func received(stored ...*proto.Stored) ([]*proto.Object, error) {
-	objects := make([]*proto.Object, len(stored))
+// decodedPerRequest is the most the objects of one request may take to
+// decode, and decoding the most that the requests a process serves may
+// take at once.
+const decodedPerRequest = 256 << 20
+
+var decoding = semaphore.NewWeighted(4 * decodedPerRequest)
+
+// received decodes the objects a client sent, once what they take to
+// decode fits beside what other requests are decoding; each keeps what it
+// came as for its Stored. release gives that room back.
+func received(ctx context.Context, stored ...*proto.Stored) (objects []*proto.Object, release func(), err error) {
+	sizes := make([]int, len(stored))
+	total := 0
 
 	for i, s := range stored {
-		object, err := s.Object()
+		if sizes[i], err = s.DecodedSize(); err != nil {
+			return nil, nil, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+		}
+
+		total += sizes[i]
+		if total > decodedPerRequest {
+			return nil, nil, fmt.Errorf("%w: the objects decode to more than %d bytes", ErrInvalidRequest, decodedPerRequest)
+		}
+	}
+
+	if err := decoding.Acquire(ctx, int64(total)); err != nil {
+		return nil, nil, err
+	}
+
+	release = func() { decoding.Release(int64(total)) }
+
+	objects = make([]*proto.Object, len(stored))
+
+	for i, s := range stored {
+		object, err := s.ObjectWithin(sizes[i])
 		if err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+			release()
+			return nil, nil, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
 		}
 
 		objects[i] = object
 	}
 
-	return objects, nil
+	return objects, release, nil
 }
 
 // PutCommits implements proto.StoreServer.
 func (r *Server) PutCommits(ctx context.Context, request *proto.PutCommitsRequest) (*proto.PutCommitsResponse, error) {
-	commits, err := received(request.GetCommits()...)
+	commits, release, err := received(ctx, request.GetCommits()...)
 	if err != nil {
 		return nil, ToStatus(err)
 	}
+	defer release()
 
 	receipt, err := r.store.PutCommits(ctx, commits)
 	if err != nil {
@@ -1540,12 +1571,15 @@ func (r *Server) PutObjects(stream proto.Store_PutObjectsServer) error {
 			return err
 		}
 
-		objects, err := received(request.GetObjects()...)
+		objects, release, err := received(stream.Context(), request.GetObjects()...)
 		if err != nil {
 			return ToStatus(err)
 		}
 
-		if err := r.store.PutObjects(stream.Context(), objects); err != nil {
+		err = r.store.PutObjects(stream.Context(), objects)
+		release()
+
+		if err != nil {
 			return ToStatus(err)
 		}
 

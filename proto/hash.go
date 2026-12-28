@@ -225,6 +225,33 @@ func ObjectFromStored(hdr *ObjectHeader, stored []byte) (*Object, error) {
 // is not its canonical encoding. A sealed blob comes back as is, for the
 // holder of the key to open. The object keeps s as its Stored.
 func (s *Stored) Object() (*Object, error) {
+	return s.object(func() ([]byte, error) { return decode(s.Data, s.Compression) })
+}
+
+// DecodedSize is the most bytes decoding the object s holds takes, as
+// its compression says: none for a sealed blob, which ObjectWithin leaves
+// as is.
+func (s *Stored) DecodedSize() (int, error) {
+	if s == nil || s.Encryption != Encryption_PLAINTEXT {
+		return 0, nil
+	}
+
+	n, err := DecodedSize(s.Data, s.Compression)
+	if err != nil {
+		return 0, invalid("%s object: %v", s.Type, err)
+	}
+
+	return n, nil
+}
+
+// ObjectWithin is Object for an object that may take at most limit bytes
+// to decode, as DecodedSize says, refusing one that takes more without
+// decoding past limit.
+func (s *Stored) ObjectWithin(limit int) (*Object, error) {
+	return s.object(func() ([]byte, error) { return DecodeWithin(s.Data, s.Compression, limit) })
+}
+
+func (s *Stored) object(decode func() ([]byte, error)) (*Object, error) {
 	if s == nil {
 		return nil, invalid("empty object")
 	}
@@ -242,7 +269,7 @@ func (s *Stored) Object() (*Object, error) {
 		return nil, err
 	}
 
-	payload, err := decode(s.Data, s.Compression)
+	payload, err := decode()
 	if err != nil {
 		return nil, invalid("%s object: %v", s.Type, err)
 	}
