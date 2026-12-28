@@ -730,6 +730,40 @@ func TestACheckpointKeepsWhatCarryKeeps(t *testing.T) {
 	require.True(t, nodes["a"].Ref.Equal(f.tree(first.Commit.Tree)["a"].Ref))
 }
 
+func TestACheckpointKeepsTheBaseOfAnEntryAnEscapedNameSortsBefore(t *testing.T) {
+	unescapes := unescapesNames
+	unescapesNames = true
+	t.Cleanup(func() { unescapesNames = unescapes })
+
+	// on the disk x%3Fy sorts before x-z, while its recorded name x?y sorts
+	// after it
+	escaped := EscapeName("x?y")
+
+	f := newWalkerFixture(t)
+	f.write(escaped+"/file.txt", []byte("one"))
+	f.write("x-z/file.txt", []byte("two"))
+	first := f.run()
+	require.Contains(t, f.tree(first.Commit.Tree), "x?y")
+
+	f.write(escaped+"/file.txt", []byte("one, changed"))
+	f.write("x-z/file.txt", []byte("two, changed"))
+	f.walker.CheckpointInterval = time.Nanosecond
+	f.index.afterCommit = func(*proto.Commit) { f.index.fail(errors.New("the index is gone")) }
+
+	_, err := f.walker.Run(context.Background())
+	require.Error(t, err)
+
+	latest, err := f.index.LatestCommit(context.Background(), "test")
+	require.NoError(t, err)
+	obj, err := f.store.Get(context.Background(), latest)
+	require.NoError(t, err)
+	require.True(t, obj.GetCommit().Partial)
+
+	nodes := f.tree(obj.GetCommit().Tree)
+	require.Contains(t, nodes, "x-z", "the entry not yet walked keeps its base")
+	require.True(t, nodes["x-z"].Ref.Equal(f.tree(first.Commit.Tree)["x-z"].Ref))
+}
+
 func TestWalkerPutsRootInSubdirAndCarriesTheOtherEntries(t *testing.T) {
 	f := newWalkerFixture(t)
 	f.write("1", []byte("one"))

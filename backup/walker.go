@@ -1219,7 +1219,7 @@ func (w *Walker) walkDir(ctx context.Context, dir, rel string, listed os.FileInf
 				return nil, false, err
 			}
 
-			err = w.checkpoint(ctx, results[:i+1], base, carried, []byte(recordedName(name)))
+			err = w.checkpoint(ctx, results[:i+1], base, carried, name)
 			if err != nil {
 				return nil, false, err
 			}
@@ -1748,9 +1748,10 @@ func (w *Walker) checkpointDue() bool {
 }
 
 // checkpoint writes a partial commit from the finished root entries plus the
-// base's nodes for the rest and those carried, by name. A commit ends its
-// session, so with Sessions the rest of the run goes on in a new one.
-func (w *Walker) checkpoint(ctx context.Context, done []*proto.TreeNode, base []*proto.TreeNode, carried map[string]bool, lastName []byte) error {
+// base's nodes for those after last, the on-disk name walked last, and
+// those carried. A commit ends its session, so with Sessions the rest of
+// the run goes on in a new one.
+func (w *Walker) checkpoint(ctx context.Context, done []*proto.TreeNode, base []*proto.TreeNode, carried map[string]bool, last string) error {
 	nodes := make([]*proto.TreeNode, 0, len(done)+len(base))
 	for _, node := range done {
 		if node != nil {
@@ -1759,7 +1760,7 @@ func (w *Walker) checkpoint(ctx context.Context, done []*proto.TreeNode, base []
 	}
 
 	for _, node := range base {
-		if bytes.Compare(node.Stat.Name, lastName) > 0 || carried[string(node.Stat.Name)] {
+		if diskName(string(node.Stat.Name)) > last || carried[string(node.Stat.Name)] {
 			nodes = append(nodes, node)
 		}
 	}
@@ -1818,6 +1819,19 @@ func recordedName(name string) string {
 	}
 
 	return name
+}
+
+// diskName is the on-disk name of an entry a walk records as recorded,
+// which recordedName reverses.
+func diskName(recorded string) string {
+	if unescapesNames {
+		escaped := EscapeName(recorded)
+		if original, ok := UnescapeName(escaped); ok && original == recorded {
+			return escaped
+		}
+	}
+
+	return recorded
 }
 
 // metaEqual is the change test on stat data alone.
