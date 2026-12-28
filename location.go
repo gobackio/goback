@@ -67,26 +67,46 @@ func parseLocation(raw string) (*url.URL, error) {
 	return u, err
 }
 
-// Redacted is location with the user part of a URL, which holds a store
-// server's api key or a database password, left out, for printing.
+// Redacted is location for printing: a URL keeps its scheme, host, path
+// and the query values that hold no secret, and loses its user part, which
+// holds a store server's api key or a database password. A URL that does
+// not parse keeps only its scheme.
 func Redacted(location string) string {
 	if !hasScheme(location) {
 		return location
 	}
 
-	scheme, rest, _ := strings.Cut(location, "://")
+	scheme, _, _ := strings.Cut(location, "://")
 
-	authority := rest
-	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
-		authority = rest[:end]
+	u, err := url.Parse(location)
+	if err != nil {
+		return scheme + "://" + redaction
 	}
 
-	at := strings.LastIndex(authority, "@")
-	if at < 0 {
-		return location
+	if u.User != nil {
+		u.User = url.User(redaction)
 	}
 
-	return scheme + "://xxxxx" + rest[at:]
+	pairs := strings.Split(u.RawQuery, "&")
+	for i, pair := range pairs {
+		key, _, _ := strings.Cut(pair, "=")
+		if name, err := url.QueryUnescape(key); err != nil || secretParams[strings.ToLower(name)] {
+			pairs[i] = key + "=" + redaction
+		}
+	}
+
+	u.RawQuery = strings.Join(pairs, "&")
+
+	return u.String()
+}
+
+// redaction stands in for what Redacted leaves out.
+const redaction = "xxxxx"
+
+// secretParams are the query parameters whose values Redacted leaves out.
+var secretParams = map[string]bool{
+	"password": true, "sslpassword": true, "passwd": true, "pwd": true, "secret": true,
+	"token": true, "key": true, "apikey": true, "api_key": true, "access_token": true, "sig": true,
 }
 
 // hasScheme reports whether raw starts with a URL scheme and ://.

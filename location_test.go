@@ -251,12 +251,14 @@ func TestALocationWithoutASchemeIsThePathAsWritten(t *testing.T) {
 
 func TestARedactedLocationLeavesTheKeyOut(t *testing.T) {
 	for raw, want := range map[string]string{
-		"goback://gbk_live_xyz@backup.example":           "goback://xxxxx@backup.example",
-		"gobak://gbk_live_xyz@backup.example:abc/x?y=1":  "gobak://xxxxx@backup.example:abc/x?y=1",
-		"postgres://goback:s3cret@db.example/goback":     "postgres://xxxxx@db.example/goback",
-		"gs://bucket/prefix":                             "gs://bucket/prefix",
-		"/media/me/user@host/store":                      "/media/me/user@host/store",
-		"goback://backup.example?key-file=/etc/key@home": "goback://backup.example?key-file=/etc/key@home",
+		"goback://gbk_live_xyz@backup.example":                                "goback://xxxxx@backup.example",
+		"gobak://gbk_live_xyz@backup.example:abc/x?y=1":                       "gobak://xxxxx",
+		"postgres://goback:s3cret@db.example/goback":                          "postgres://xxxxx@db.example/goback",
+		"postgres://db.example/goback?user=u&password=s3cret&sslmode=require": "postgres://db.example/goback?user=u&password=xxxxx&sslmode=require",
+		"postgres://u:pa/ss@db.example/goback":                                "postgres://xxxxx",
+		"gs://bucket/prefix":                                                  "gs://bucket/prefix",
+		"/media/me/user@host/store":                                           "/media/me/user@host/store",
+		"goback://backup.example?key-file=/etc/key@home":                      "goback://backup.example?key-file=/etc/key@home",
 	} {
 		require.Equal(t, want, Redacted(raw), raw)
 	}
