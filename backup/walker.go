@@ -210,7 +210,9 @@ type Walker struct {
 	// descends into itself
 	dirSlots chan struct{}
 	result   WalkResult
-	sent     *sentSet
+	// unreadMtx guards result.UnreadPaths
+	unreadMtx sync.Mutex
+	sent      *sentSet
 	// contents is where this run stored each security descriptor and
 	// extended attribute value
 	contents *sharedContents
@@ -335,7 +337,11 @@ type WalkResult struct {
 	Read       int64
 	Torn       int64
 	Unreadable int64
-	Skipped    int64
+	// UnreadPaths are the entries, relative to the root walked, that the
+	// walk could not read, up to maxUnreadPaths; past that it is "", the
+	// whole tree.
+	UnreadPaths []string
+	Skipped     int64
 	// Placeholders counts the files recorded without reading them because
 	// their content was only in the cloud; Files and Bytes leave them out.
 	Placeholders int64
@@ -705,6 +711,27 @@ func (w *Walker) walk(ctx context.Context) (*WalkResult, error) {
 	return &result, nil
 }
 
+// maxUnreadPaths is how many entries a walk names that it could not read.
+const maxUnreadPaths = 1000
+
+// unreadable counts the entry at rel as one the walk could not read.
+func (w *Walker) unreadable(rel string) {
+	atomic.AddInt64(&w.result.Unreadable, 1)
+
+	w.unreadMtx.Lock()
+	defer w.unreadMtx.Unlock()
+
+	unread := w.result.UnreadPaths
+
+	switch {
+	case len(unread) == 1 && unread[0] == "":
+	case len(unread) >= maxUnreadPaths:
+		w.result.UnreadPaths = []string{""}
+	default:
+		w.result.UnreadPaths = append(unread, rel)
+	}
+}
+
 // SameTreeFor is how long a run that finds the latest commit's tree takes
 // that commit as its own instead of writing another.
 const SameTreeFor = 12 * time.Hour
@@ -925,13 +952,13 @@ func (w *Walker) walkDir(ctx context.Context, dir, rel string, listed os.FileInf
 
 		if base != nil && entryError(err) {
 			w.logger().Warn("listing failed, keeping the previous version", "dir", dir, "err", err)
-			atomic.AddInt64(&w.result.Unreadable, 1)
+			w.unreadable(rel)
 			return base, false, nil
 		}
 
 		if entryError(err) && !root {
 			w.logger().Warn("listing failed, skipping", "dir", dir, "err", err)
-			atomic.AddInt64(&w.result.Unreadable, 1)
+			w.unreadable(rel)
 			return nil, true, nil
 		}
 
@@ -1008,7 +1035,7 @@ func (w *Walker) walkDir(ctx context.Context, dir, rel string, listed os.FileInf
 			}
 
 			w.logger().Warn("stat failed, keeping the previous version", "path", childPath, "err", entry.err)
-			atomic.AddInt64(&w.result.Unreadable, 1)
+			w.unreadable(childRel)
 			results[i] = baseNode
 			continue
 		}
@@ -1065,7 +1092,7 @@ func (w *Walker) walkDir(ctx context.Context, dir, rel string, listed os.FileInf
 			if err != nil {
 				if !vanished(err) {
 					w.logger().Warn("reading symlink failed, keeping the previous version", "path", childPath, "err", err)
-					atomic.AddInt64(&w.result.Unreadable, 1)
+					w.unreadable(childRel)
 
 					if baseNode.GetStat().GetType() == proto.NodeType_NODE_SYMLINK {
 						results[i] = baseNode
@@ -1461,7 +1488,7 @@ func (w *Walker) backupFile(ctx context.Context, path, rel string, parent, info 
 	}
 
 	if errors.Is(err, errUnreadable) {
-		atomic.AddInt64(&w.result.Unreadable, 1)
+		w.unreadable(rel)
 
 		if baseNode != nil && baseNode.Stat.GetType() == proto.NodeType_NODE_FILE {
 			w.logger().Warn("reading failed, keeping the previous version", "path", path)

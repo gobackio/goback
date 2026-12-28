@@ -9,18 +9,21 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
 
 // Record is what a set's last watched run left: the position taken before
 // it read the tree, the commit it made or kept, the settings it read the
-// tree with and when the set was last read in full.
+// tree with, when the set was last read in full and the paths the run
+// could not read, which the next run reads whatever changed.
 type Record struct {
 	Position Position  `json:"position"`
 	Commit   []byte    `json:"commit"`
 	Settings string    `json:"settings"`
 	FullAt   time.Time `json:"full_at"`
+	Unread   []string  `json:"unread,omitempty"`
 }
 
 // Store keeps each set's Record; a Schedule loads one as a run of the set
@@ -160,6 +163,9 @@ type Run struct {
 	Full string
 	// Detail says more about Full, such as why the tracker isn't following.
 	Detail string
+	// Unread, set before End, are the paths the run could not read, as
+	// backup.WalkResult.UnreadPaths names them; the next run reads them.
+	Unread []string
 
 	started  time.Time
 	settings string
@@ -236,8 +242,25 @@ func (s *Schedule) Begin(set string, latest []byte, at *Position) Run {
 	}
 
 	r.Unchanged = unchanged
+	if len(last.Unread) > 0 {
+		r.Unchanged = func(rel string) bool { return unchanged(rel) && !holdsAny(rel, last.Unread) }
+	}
 
 	return r
+}
+
+// holdsAny reports whether the directory at rel is or holds any of paths.
+func holdsAny(rel string, paths []string) bool {
+	rel = fold(rel)
+
+	for _, p := range paths {
+		p = fold(p)
+		if rel == "" || rel == "." || p == rel || strings.HasPrefix(p, rel+"/") {
+			return true
+		}
+	}
+
+	return false
 }
 
 // End ends r. When err is nil it records r's position with commit, the
@@ -254,7 +277,7 @@ func (s *Schedule) End(r Run, commit []byte, err error) error {
 		return nil
 	}
 
-	rec := Record{Position: r.At, Commit: commit, Settings: r.settings, FullAt: r.fullAt}
+	rec := Record{Position: r.At, Commit: commit, Settings: r.settings, FullAt: r.fullAt, Unread: r.Unread}
 	if r.Unchanged == nil {
 		rec.FullAt = r.started
 	}

@@ -118,7 +118,7 @@ func (w *Walker) metadata(ctx context.Context, path, rel string, stat *proto.Fil
 	switch {
 	case err != nil:
 		w.logger().Warn("reading the security descriptor failed, keeping the previous one", "path", path, "err", err)
-		atomic.AddInt64(&w.result.Unreadable, 1)
+		w.unreadable(rel)
 		stat.Security = base.GetSecurity()
 	case len(sd) > 0:
 		if stat.Security, err = w.putShared(ctx, sd); err != nil {
@@ -134,7 +134,7 @@ func (w *Walker) metadata(ctx context.Context, path, rel string, stat *proto.Fil
 	listed, err := fsys.Streams(ctx, path)
 	if err != nil {
 		w.logger().Warn("listing streams failed, keeping the previous ones", "path", path, "err", err)
-		atomic.AddInt64(&w.result.Unreadable, 1)
+		w.unreadable(rel)
 		stat.Streams = base.GetStreams()
 
 		return nil
@@ -146,7 +146,7 @@ func (w *Walker) metadata(ctx context.Context, path, rel string, stat *proto.Fil
 		stream, err := w.putAltStream(ctx, fsys, path, info)
 		if err != nil && ctx.Err() == nil && !isStorageError(err) {
 			w.logger().Warn("reading a stream failed, keeping the previous version", "path", path, "stream", info.Name, "err", err)
-			atomic.AddInt64(&w.result.Unreadable, 1)
+			w.unreadable(rel)
 			stream, err = baseStream(base, info.Name), nil
 		}
 

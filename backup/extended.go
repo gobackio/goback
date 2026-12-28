@@ -3,7 +3,6 @@ package backup
 import (
 	"context"
 	"errors"
-	"sync/atomic"
 
 	"github.com/gobackio/goback/proto"
 )
@@ -31,7 +30,7 @@ func (w *Walker) extended(ctx context.Context, path, rel string, stat *proto.Fil
 	if err != nil {
 		if !vanished(err) && !errors.Is(err, errVanished) {
 			w.logger().Warn("reading extended attributes and flags failed, keeping the previous ones", "path", path, "err", err)
-			atomic.AddInt64(&w.result.Unreadable, 1)
+			w.unreadable(rel)
 		}
 
 		stat.Xattrs, stat.LinuxFlags, stat.DarwinFlags = base.GetXattrs(), base.GetLinuxFlags(), base.GetDarwinFlags()

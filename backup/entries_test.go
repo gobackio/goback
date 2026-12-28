@@ -180,6 +180,7 @@ func TestAFileThatFailsToReadKeepsItsPreviousVersion(t *testing.T) {
 	second := f.run()
 	require.EqualValues(t, 1, second.Unreadable)
 	require.True(t, second.Dirty())
+	require.Equal(t, []string{"bad.bin"}, second.UnreadPaths)
 	require.True(t, f.tree(second.Commit.Tree)["bad.bin"].Ref.Equal(before["bad.bin"].Ref))
 }
 

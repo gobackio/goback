@@ -314,6 +314,26 @@ func TestARunReadsEverythingWhenItCantTrustTheLastRecord(t *testing.T) {
 	require.Empty(t, f.run("c8", "c9").Full)
 }
 
+func TestTheNextRunReadsWhatARunCouldNotRead(t *testing.T) {
+	f := newScheduleFixture(watch.Options{MinGap: 5 * time.Minute, FullReadEvery: 7 * 24 * time.Hour})
+	f.s.Check()
+	f.run("", "c1")
+
+	dirty := f.s.Begin("pc/files", []byte("c1"), nil)
+	dirty.Unread = []string{"a/b/c.txt"}
+	require.NoError(t, f.s.End(dirty, []byte("c2"), nil))
+
+	next := f.run("c2", "c3")
+	require.NotNil(t, next.Unchanged)
+	require.False(t, next.Unchanged(""))
+	require.False(t, next.Unchanged("a"))
+	require.False(t, next.Unchanged("a/b"))
+	require.True(t, next.Unchanged("a/bc"))
+	require.True(t, next.Unchanged("x"))
+
+	require.True(t, f.run("c3", "c4").Unchanged("a/b"), "the run before read it")
+}
+
 func TestAFailedRunRecordsNothing(t *testing.T) {
 	f := newScheduleFixture(watch.Options{MinGap: 5 * time.Minute, FullReadEvery: 7 * 24 * time.Hour})
 	f.s.Check()

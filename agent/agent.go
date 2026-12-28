@@ -993,6 +993,8 @@ func (l *loop) runWatched(ctx context.Context, env *job.Env, t *Task, read *watc
 			if commit == nil {
 				commit = result.Base.GetHash()
 			}
+
+			run.Unread = result.UnreadPaths
 		}
 
 		if endErr := l.sched.End(run, commit, err); endErr != nil {
