@@ -241,6 +241,8 @@ type IndexedSet struct {
 	Set   string
 	// Created is a set that did not exist before.
 	Created bool
+	// Reopened is a deleted set the commits brought back.
+	Reopened bool
 	// Placeholder is a set the commits went to because they name none.
 	Placeholder bool
 	Commits     int
@@ -249,10 +251,10 @@ type IndexedSet struct {
 	Chained bool
 	// Oldest and Newest are the receipt times of the first and last commit.
 	Oldest, Newest time.Time
-	// Indexed counts the commits indexed, Tied those of them indexed a
-	// microsecond after their set's newest, and Behind those received
-	// before the set's newest and left out; all 0 on a dry run.
-	Indexed, Tied, Behind int
+	// Indexed counts the commits indexed, Late those of them received
+	// before their set's newest, and Tied those indexed a microsecond
+	// after a commit received at the same time; all 0 on a dry run.
+	Indexed, Tied, Late int
 }
 
 // ReadRefs reads refs printed as hex, one per line, skipping blank lines.

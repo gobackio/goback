@@ -394,9 +394,9 @@ func (x *Index) ensureSet(ctx context.Context, c *ent.Client, commit *proto.Comm
 // strict mode a commit whose tree cannot be traversed is rejected with
 // backup.ErrDanglingRef; otherwise it is indexed around the objects the
 // store lost and marked incomplete, and a set with directories it can no
-// longer list is read in full by its next run. Commits of a set are
-// indexed one at a time, in receipt order: strict mode fails a commit
-// received before the set's newest, which otherwise is left out.
+// longer list is read in full by its next run. Strict mode fails a commit
+// received before the set's newest, which otherwise goes on the set's
+// timeline at its receipt time, provided the store holds all it reaches.
 func (x *Index) indexCommit(ctx context.Context, commit *proto.Commit, ref *proto.Ref, strict, evaluate bool, steps *laps.Laps) (placement, error) {
 	treeObj, err := x.reads().Get(ctx, commit.Tree)
 	if errors.Is(err, backup.ErrNotFound) && strict {
@@ -421,11 +421,19 @@ func (x *Index) indexCommit(ctx context.Context, commit *proto.Commit, ref *prot
 
 	for attempt := 1; ; attempt++ {
 		plan, err := x.planCommit(ctx, commit, ref, treeObj, setID, strict, steps)
-		if err != nil || plan.diff == nil {
-			return plan.placement, err
+
+		indexed := false
+
+		switch {
+		case err != nil:
+		case plan.late != nil:
+			indexed, err = x.applyLate(ctx, commit, ref, setID, evaluate, &plan, steps)
+		case plan.diff == nil:
+			return plan.placement, nil
+		default:
+			indexed, err = x.applyCommit(ctx, commit, ref, setID, strict, evaluate, plan, steps)
 		}
 
-		indexed, err := x.applyCommit(ctx, commit, ref, setID, strict, evaluate, plan, steps)
 		if errors.Is(err, errSetMoved) && attempt < planAttempts {
 			continue
 		}
@@ -451,8 +459,12 @@ const (
 	// tied is a commit received at the same time as the set's newest,
 	// indexed a microsecond after it.
 	tied
-	// behind is a commit received before the set's newest, not indexed.
-	behind
+	// late is a commit received before the set's newest, indexed at its
+	// receipt time.
+	late
+	// lateTied is a late commit received in the same microsecond as
+	// another commit of its set, indexed a microsecond after it.
+	lateTied
 )
 
 // receiptGrain is the precision Postgres keeps receipt times to.
@@ -461,13 +473,14 @@ const receiptGrain = time.Microsecond
 // commitPlan is what planCommit decided for a commit: the writes that
 // index it, when it goes on the set's timeline and the set's newest
 // commit the writes assume, 0 for none, and whether that one was
-// tombstoned.
+// tombstoned. A late commit carries what applyLate needs instead.
 type commitPlan struct {
 	diff       *treeDiff
 	placement  placement
 	at         time.Time
 	newest     int
 	newestGone bool
+	late       *latePlan
 }
 
 // planAttempts bounds how often a commit is planned again because another
@@ -513,8 +526,18 @@ func (x *Index) planCommit(ctx context.Context, commit *proto.Commit, ref *proto
 				ref.Hash, plan.at.Format(time.RFC3339Nano), newest.Ref, newest.ReceivedAt.Format(time.RFC3339Nano))
 		}
 
-		x.logger().Warn("ignoring commit received before the set's newest", "ref", fmt.Sprintf("%x", ref.Hash), "received", plan.at, "newest", newest.ReceivedAt)
-		return commitPlan{placement: behind}, nil
+		lp, err := x.planLate(ctx, commit, plan.at, setID)
+		steps.Lap("walk")
+
+		switch {
+		case errors.Is(err, backup.ErrNotFound), errors.Is(err, proto.ErrInvalidObject), errors.Is(err, errTooManyPaths), errors.Is(err, errNoFreeMicrosecond):
+			x.logger().Warn("not indexing commit received before the set's newest", "ref", fmt.Sprintf("%x", ref.Hash), "received", plan.at, "err", err)
+			return commitPlan{}, nil
+		case err != nil:
+			return commitPlan{}, err
+		}
+
+		return commitPlan{placement: late, late: lp}, nil
 	}
 
 	at := plan.at
@@ -673,16 +696,8 @@ func (x *Index) applyCommit(ctx context.Context, commit *proto.Commit, ref *prot
 
 		steps.Lap("size")
 
-		row := c.CommitRow.Create().SetRef(ref.Hash).SetTimestamp(time.Unix(commit.Timestamp, 0).UTC()).SetReceivedAt(at).
-			SetTree(commit.Tree.Hash).SetParent(commit.GetParent().GetHash()).SetAgentID(commit.GetAgentId()).
-			SetScanStartNs(commit.GetScanStartNs()).SetPolicyVersion(commit.GetPolicyVersion()).SetConsistent(commit.GetConsistent()).
-			SetSetID(setID).SetPartial(commit.Partial).SetMetadata(commit.GetMetadata()).SetLogicalSize(size).SetFileCount(files).
-			SetIncomplete(commit.GetIncomplete() || len(diff.holes)+len(diff.gaps) > 0)
-		if commit.KeyId != nil {
-			row.SetKeyID(hex.EncodeToString(commit.KeyId))
-		}
-
-		err = row.Exec(ctx)
+		err = newCommitRow(c, commit, ref, setID, at).SetLogicalSize(size).SetFileCount(files).
+			SetIncomplete(commit.GetIncomplete() || len(diff.holes)+len(diff.gaps) > 0).Exec(ctx)
 		if err != nil {
 			return err
 		}
@@ -738,6 +753,28 @@ func (x *Index) applyCommit(ctx context.Context, commit *proto.Commit, ref *prot
 	return indexed, err
 }
 
+// newCommitRow is the row of a commit received at at, without its size.
+func newCommitRow(c *ent.Client, commit *proto.Commit, ref *proto.Ref, setID int64, at time.Time) *ent.CommitRowCreate {
+	row := c.CommitRow.Create().SetRef(ref.Hash).SetTimestamp(time.Unix(commit.Timestamp, 0).UTC()).SetReceivedAt(at).
+		SetTree(commit.Tree.Hash).SetParent(commit.GetParent().GetHash()).SetAgentID(commit.GetAgentId()).
+		SetScanStartNs(commit.GetScanStartNs()).SetPolicyVersion(commit.GetPolicyVersion()).SetConsistent(commit.GetConsistent()).
+		SetSetID(setID).SetPartial(commit.Partial).SetMetadata(commit.GetMetadata())
+	if commit.KeyId != nil {
+		row.SetKeyID(hex.EncodeToString(commit.KeyId))
+	}
+
+	return row
+}
+
+// newFileRow is the row of a file version valid from from on.
+func newFileRow(c *ent.Client, setID int64, r fileRow, from time.Time) *ent.FileCreate {
+	info := r.node.GetStat()
+
+	return c.File.Create().SetSetID(setID).SetPath(r.path).SetDir(r.dir).SetValidFrom(from).SetRef(r.node.GetRef().GetHash()).
+		SetMtimeNs(info.GetMtimeNs()).SetMode(info.GetMode()).SetUser(proto.PathComponent(info.GetUser())).SetGroup(proto.PathComponent(info.GetGroup())).SetSize(info.GetSize()).
+		SetType(uint32(info.GetType())).SetLinkTarget(info.GetLinkTarget())
+}
+
 // treeDiff walks the changed directories of a commit against the open
 // rows of its set as read reads them, a level of the tree at a time, and
 // plans closing the rows of versions that changed or vanished at the
@@ -745,7 +782,7 @@ func (x *Index) applyCommit(ctx context.Context, commit *proto.Commit, ref *prot
 // write.
 type treeDiff struct {
 	read  *ent.Client
-	store backup.ObjectStore
+	store backup.Getter
 	setID int64
 	at    time.Time
 
@@ -879,10 +916,7 @@ func (d *treeDiff) apply(ctx context.Context, c *ent.Client) error {
 	err = inBatches(d.files, func(rows []fileRow) error {
 		builders := make([]*ent.FileCreate, len(rows))
 		for i, r := range rows {
-			info := r.node.GetStat()
-			builders[i] = c.File.Create().SetSetID(d.setID).SetPath(r.path).SetDir(r.dir).SetValidFrom(d.at).SetRef(r.node.GetRef().GetHash()).
-				SetMtimeNs(info.GetMtimeNs()).SetMode(info.GetMode()).SetUser(proto.PathComponent(info.GetUser())).SetGroup(proto.PathComponent(info.GetGroup())).SetSize(info.GetSize()).
-				SetType(uint32(info.GetType())).SetLinkTarget(info.GetLinkTarget())
+			builders[i] = newFileRow(c, d.setID, r, d.at)
 		}
 
 		return c.File.CreateBulk(builders...).Exec(ctx)
@@ -1628,10 +1662,10 @@ func (x *Index) indexGroups(ctx context.Context, groups [][]pending, targets []i
 				}
 
 				mtx.Lock()
-				report.Tied += counts[tied]
-				report.Behind += counts[behind]
+				report.Tied += counts[tied] + counts[lateTied]
+				report.Late += counts[late] + counts[lateTied]
 				if targets[i].Placeholder {
-					report.Unnamed += counts[inOrder] + counts[tied]
+					report.Unnamed += counts[inOrder] + counts[tied] + counts[late] + counts[lateTied]
 				}
 				mtx.Unlock()
 

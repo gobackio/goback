@@ -76,11 +76,11 @@ func commitsAction(c *cli.Context) {
 // logSets prints what IndexCommits did, or on a dry run would do, per set.
 func logSets(sets []index.IndexedSet, dryRun bool) {
 	for _, s := range sets {
-		log.Printf("Set %q (id %d, new: %t, placeholder: %t): %d commits received %s to %s, chained: %t",
-			s.Set, s.SetID, s.Created, s.Placeholder, s.Commits, s.Oldest.Format("2006-01-02 15:04:05.000000"), s.Newest.Format("2006-01-02 15:04:05.000000"), s.Chained)
+		log.Printf("Set %q (id %d, new: %t, reopened: %t, placeholder: %t): %d commits received %s to %s, chained: %t",
+			s.Set, s.SetID, s.Created, s.Reopened, s.Placeholder, s.Commits, s.Oldest.Format("2006-01-02 15:04:05.000000"), s.Newest.Format("2006-01-02 15:04:05.000000"), s.Chained)
 
 		if !dryRun {
-			log.Printf("  indexed %d, %d of them a microsecond after a tie, %d received before the set's newest left out", s.Indexed, s.Tied, s.Behind)
+			log.Printf("  indexed %d, %d of them received before the set's newest, %d a microsecond after a tie", s.Indexed, s.Late, s.Tied)
 		}
 	}
 }

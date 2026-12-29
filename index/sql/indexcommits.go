@@ -12,6 +12,7 @@ import (
 	"github.com/gobackio/goback/index"
 	"github.com/gobackio/goback/index/sql/ent"
 	"github.com/gobackio/goback/index/sql/ent/commitrow"
+	"github.com/gobackio/goback/index/sql/ent/deletedref"
 	"github.com/gobackio/goback/index/sql/ent/set"
 	"github.com/gobackio/goback/progress"
 	"github.com/gobackio/goback/proto"
@@ -20,10 +21,12 @@ import (
 	pb "google.golang.org/protobuf/proto"
 )
 
-// pending is a commit read from the store, waiting to be indexed.
+// pending is a commit read from the store, waiting to be indexed, and
+// whether the store took back a tombstone the index holds for it.
 type pending struct {
-	commit *proto.Commit
-	ref    *proto.Ref
+	commit    *proto.Commit
+	ref       *proto.Ref
+	takenBack bool
 }
 
 // groupBySet splits commits by the set they carry, by id or else by name,
@@ -108,7 +111,7 @@ func describeGroup(group []pending) index.IndexedSet {
 
 // groupSet resolves the set a group of commits goes to: the one they
 // carry, or for commits that name no set a placeholder set. Unless
-// dryRun, a set that does not exist is created.
+// dryRun, a set that does not exist is created and a deleted one reopened.
 func (x *Index) groupSet(ctx context.Context, group []pending, dryRun bool) (index.IndexedSet, error) {
 	target := describeGroup(group)
 	first := group[0]
@@ -116,9 +119,13 @@ func (x *Index) groupSet(ctx context.Context, group []pending, dryRun bool) (ind
 
 	if target.Placeholder {
 		s, created, err := x.placeholderSet(ctx, wantID, dryRun)
+		if err != nil {
+			return target, err
+		}
+
 		target.SetID, target.Set, target.Created = s.ID, s.Name, created
 
-		return target, err
+		return x.reopenGroupSet(ctx, target, s, dryRun)
 	}
 
 	target.Set = first.commit.GetBackupSet()
@@ -128,20 +135,90 @@ func (x *Index) groupSet(ctx context.Context, group []pending, dryRun bool) (ind
 		return target, err
 	}
 
-	target.Created = existing == nil
 	if existing != nil {
 		target.SetID, target.Set = existing.ID, existing.Name
-	} else {
-		target.SetID = wantID
+
+		return x.reopenGroupSet(ctx, target, existing, dryRun)
 	}
 
-	if dryRun || existing != nil {
+	target.Created, target.SetID = true, wantID
+	if dryRun {
 		return target, nil
 	}
 
 	target.SetID, err = x.ensureSet(ctx, x.client, first.commit, first.ref, false)
 
 	return target, err
+}
+
+// reopenGroupSet reopens the set a group goes to if it is deleted, unless
+// dryRun, and refuses when another set holds its name by now.
+func (x *Index) reopenGroupSet(ctx context.Context, target index.IndexedSet, s *ent.Set, dryRun bool) (index.IndexedSet, error) {
+	if s.State != set.StateDeleted {
+		return target, nil
+	}
+
+	target.Reopened = true
+
+	switch holder, err := liveSet(ctx, x.client, s.Name); {
+	case err == nil:
+		return target, fmt.Errorf("set %d holds the name %q, so deleted set %d cannot reopen", holder, s.Name, s.ID)
+	case !ent.IsNotFound(err):
+		return target, err
+	case dryRun:
+		return target, nil
+	}
+
+	return target, x.reopenDeleted(ctx, s.ID)
+}
+
+// reopenDeleted makes a deleted set active again with retention paused
+// and forgets the rows of the commits it held, which deleted_refs keeps
+// refusing.
+func (x *Index) reopenDeleted(ctx context.Context, setID int64) error {
+	return x.tx(ctx, func(tx *ent.Tx) error {
+		s, err := x.lockSet(ctx, tx, setID)
+		if err != nil || s.State != set.StateDeleted {
+			return err
+		}
+
+		rows, err := tx.CommitRow.Query().Where(commitrow.SetID(setID), commitrow.TombstonedAtNotNil()).
+			Select(commitrow.FieldRef, commitrow.FieldTombstonedAt).All(ctx)
+		if err != nil {
+			return err
+		}
+
+		if err := forgetTombstoned(ctx, tx.Client(), rows); err != nil {
+			return err
+		}
+
+		return tx.Set.UpdateOneID(setID).SetState(set.StateActive).SetRetentionPaused(true).SetErase(false).ClearPrunePendingSince().Exec(ctx)
+	})
+}
+
+// takeBack forgets the tombstone of a commit the store took back, and the
+// row it left.
+func (x *Index) takeBack(ctx context.Context, ref []byte) error {
+	return x.tx(ctx, func(tx *ent.Tx) error {
+		row, err := tx.CommitRow.Query().Where(commitrow.Ref(ref)).Only(ctx)
+		if err != nil && !ent.IsNotFound(err) {
+			return err
+		}
+
+		if row != nil {
+			if _, err := x.lockSet(ctx, tx, row.SetID); err != nil {
+				return err
+			}
+
+			if _, err := tx.CommitRow.Delete().Where(commitrow.Ref(ref), commitrow.TombstonedAtNotNil()).Exec(ctx); err != nil {
+				return err
+			}
+		}
+
+		_, err = tx.DeletedRef.Delete().Where(deletedref.Ref(ref)).Exec(ctx)
+
+		return err
+	})
 }
 
 // groupSetRow is the set ensureSet would find for the id and name, nil
@@ -235,8 +312,8 @@ func (x *Index) placeholderSet(ctx context.Context, wantID int64, dryRun bool) (
 
 // indexGroup indexes a group of commits into the set groupSet resolved
 // for it, in receipt order, and counts where each went.
-func (x *Index) indexGroup(ctx context.Context, target index.IndexedSet, group []pending) ([behind + 1]int, error) {
-	var counts [behind + 1]int
+func (x *Index) indexGroup(ctx context.Context, target index.IndexedSet, group []pending) ([lateTied + 1]int, error) {
+	var counts [lateTied + 1]int
 
 	if target.Placeholder {
 		x.logger().Error("indexing commits that name no set under a placeholder set", "set", target.Set, "commits", len(group))
@@ -263,9 +340,11 @@ func (x *Index) indexGroup(ctx context.Context, target index.IndexedSet, group [
 
 // IndexCommits indexes the commits refs name, already in the store,
 // without a rebuild: by set in receipt order, as ReIndex does, those that
-// name no set under a placeholder set. It refuses the lot if a ref is not
-// a commit, is tombstoned or already has a row (index.ErrIndexed). With
-// dryRun it writes nothing and reports what it would do.
+// name no set under a placeholder set. A commit whose tombstone the store
+// took back is indexed afresh, and its deleted set reopened. It refuses
+// the lot if a ref is not a commit, is tombstoned (backup.ErrTombstoned)
+// or already has a live row (index.ErrIndexed). With dryRun it writes
+// nothing and reports what it would do.
 func (x *Index) IndexCommits(ctx context.Context, refs []*proto.Ref, dryRun bool) ([]index.IndexedSet, error) {
 	var unique []*proto.Ref
 	seen := map[string]bool{}
@@ -285,8 +364,8 @@ func (x *Index) IndexCommits(ctx context.Context, refs []*proto.Ref, dryRun bool
 
 	for i, ref := range unique {
 		grp.Go(func() error {
-			c, err := x.unindexedCommit(ctx, ref)
-			commits[i], errs[i] = pending{commit: c, ref: ref}, err
+			c, back, err := x.unindexedCommit(ctx, ref)
+			commits[i], errs[i] = pending{commit: c, ref: ref, takenBack: back}, err
 
 			return nil
 		})
@@ -310,8 +389,17 @@ func (x *Index) IndexCommits(ctx context.Context, refs []*proto.Ref, dryRun bool
 		}
 
 		if !dryRun {
+			for _, c := range group {
+				if c.takenBack {
+					if err := x.takeBack(ctx, c.ref.Hash); err != nil {
+						return sets, err
+					}
+				}
+			}
+
 			counts, err := x.indexGroup(ctx, target, group)
-			target.Indexed, target.Tied, target.Behind = counts[inOrder]+counts[tied], counts[tied], counts[behind]
+			target.Indexed = counts[inOrder] + counts[tied] + counts[late] + counts[lateTied]
+			target.Tied, target.Late = counts[tied]+counts[lateTied], counts[late]+counts[lateTied]
 
 			if err != nil {
 				return append(sets, target), err
@@ -328,36 +416,46 @@ func (x *Index) IndexCommits(ctx context.Context, refs []*proto.Ref, dryRun bool
 	return sets, x.advanceSetIDs(ctx, x.client)
 }
 
-// unindexedCommit reads the commit ref names, which must have no row and
-// no tombstone.
-func (x *Index) unindexedCommit(ctx context.Context, ref *proto.Ref) (*proto.Commit, error) {
-	exists, err := x.client.CommitRow.Query().Where(commitrow.Ref(ref.Hash)).Exist(ctx)
-	if err != nil {
-		return nil, err
+// unindexedCommit reads the commit ref names, which must have no live row
+// and no tombstone the store still holds, and reports whether the store
+// took a tombstone back.
+func (x *Index) unindexedCommit(ctx context.Context, ref *proto.Ref) (*proto.Commit, bool, error) {
+	row, err := x.client.CommitRow.Query().Where(commitrow.Ref(ref.Hash)).Select(commitrow.FieldTombstonedAt).Only(ctx)
+	if err != nil && !ent.IsNotFound(err) {
+		return nil, false, err
 	}
 
-	if exists {
-		return nil, fmt.Errorf("%w: commit %x", index.ErrIndexed, ref.Hash)
+	if row != nil && row.TombstonedAt == nil {
+		return nil, false, fmt.Errorf("%w: commit %x", index.ErrIndexed, ref.Hash)
 	}
 
-	deleted, err := isDeleted(ctx, x.client, ref.Hash)
-	if err != nil {
-		return nil, err
+	deleted := row != nil
+	if !deleted {
+		if deleted, err = isDeleted(ctx, x.client, ref.Hash); err != nil {
+			return nil, false, err
+		}
 	}
 
 	if deleted {
-		return nil, fmt.Errorf("%w: commit %x", backup.ErrTombstoned, ref.Hash)
+		revived, err := x.revived(ctx, ref.Hash)
+		if err != nil {
+			return nil, false, err
+		}
+
+		if !revived {
+			return nil, false, fmt.Errorf("%w: commit %x", backup.ErrTombstoned, ref.Hash)
+		}
 	}
 
 	obj, err := x.ObjectStore.Get(ctx, ref)
 	if err != nil {
-		return nil, fmt.Errorf("commit %x: %w", ref.Hash, err)
+		return nil, false, fmt.Errorf("commit %x: %w", ref.Hash, err)
 	}
 
 	commit := obj.GetCommit()
 	if commit == nil {
-		return nil, fmt.Errorf("%x is a %s object, not a commit", ref.Hash, obj.Type())
+		return nil, false, fmt.Errorf("%x is a %s object, not a commit", ref.Hash, obj.Type())
 	}
 
-	return commit, nil
+	return commit, deleted, nil
 }

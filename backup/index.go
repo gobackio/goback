@@ -34,12 +34,12 @@ type Index interface {
 
 // ReIndexReport is what a rebuild of the index found out of order.
 type ReIndexReport struct {
-	// Tied counts the commits received at the same time as their set's
-	// newest, indexed a microsecond after it.
+	// Tied counts the commits received at the same time as another of
+	// their set, indexed a microsecond after it.
 	Tied int
-	// Behind counts the commits received before their set's newest,
-	// left out of the index.
-	Behind int
+	// Late counts the commits received before their set's newest,
+	// indexed at their receipt time.
+	Late int
 	// Unnamed counts the commits that name no set, indexed under a
 	// placeholder set.
 	Unnamed int

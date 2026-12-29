@@ -95,6 +95,7 @@ func (m MapperImpl) IndexedSet(in index.IndexedSet) views.IndexedSetView {
 		SetID:       in.SetID,
 		Set:         in.Set,
 		Created:     in.Created,
+		Reopened:    in.Reopened,
 		Placeholder: in.Placeholder,
 		Commits:     in.Commits,
 		Chained:     in.Chained,
@@ -102,7 +103,7 @@ func (m MapperImpl) IndexedSet(in index.IndexedSet) views.IndexedSetView {
 		Newest:      in.Newest,
 		Indexed:     in.Indexed,
 		Tied:        in.Tied,
-		Behind:      in.Behind,
+		Late:        in.Late,
 	}
 }
 
@@ -203,7 +204,7 @@ func (m MapperImpl) Policy(in retention.Policy) views.PolicyView {
 func (m MapperImpl) ReIndex(in backup.ReIndexReport) views.ReIndexView {
 	return views.ReIndexView{
 		Tied:    in.Tied,
-		Behind:  in.Behind,
+		Late:    in.Late,
 		Unnamed: in.Unnamed,
 	}
 }

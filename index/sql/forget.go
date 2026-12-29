@@ -129,22 +129,33 @@ func (x *Index) forgetRows(ctx context.Context, setID int64, before time.Time, r
 			return err
 		}
 
-		deleted := make([]*ent.DeletedRefCreate, len(rows))
-		ids := make([]int, len(rows))
+		forgotten = len(rows)
 
-		for i, row := range rows {
-			deleted[i] = tx.DeletedRef.Create().SetRef(row.Ref).SetTombstonedAt(*row.TombstonedAt)
-			ids[i] = row.ID
-		}
-
-		if err := ignoreNoRows(tx.DeletedRef.CreateBulk(deleted...).OnConflict().DoNothing().Exec(ctx)); err != nil {
-			return err
-		}
-
-		forgotten, err = tx.CommitRow.Delete().Where(commitrow.IDIn(ids...)).Exec(ctx)
-
-		return err
+		return forgetTombstoned(ctx, tx.Client(), rows)
 	})
 
 	return forgotten, err
+}
+
+// forgetTombstoned deletes the rows of tombstoned commits, read with their
+// ref and tombstone time, after making sure deleted_refs keeps refusing
+// each.
+func forgetTombstoned(ctx context.Context, c *ent.Client, rows []*ent.CommitRow) error {
+	return inBatches(rows, func(batch []*ent.CommitRow) error {
+		deleted := make([]*ent.DeletedRefCreate, len(batch))
+		ids := make([]int, len(batch))
+
+		for i, row := range batch {
+			deleted[i] = c.DeletedRef.Create().SetRef(row.Ref).SetTombstonedAt(*row.TombstonedAt)
+			ids[i] = row.ID
+		}
+
+		if err := ignoreNoRows(c.DeletedRef.CreateBulk(deleted...).OnConflict().DoNothing().Exec(ctx)); err != nil {
+			return err
+		}
+
+		_, err := c.CommitRow.Delete().Where(commitrow.IDIn(ids...)).Exec(ctx)
+
+		return err
+	})
 }

@@ -42,9 +42,9 @@ func fixAction(c *cli.Context) {
 	common.CloseRepo(repo)
 
 	common.Result(reindexed{Done: common.Done{Action: "reindexed"}, ReIndexView: common.View.ReIndex(report), Damage: damage}, func() {
-		if report.Tied > 0 || report.Behind > 0 || report.Unnamed > 0 {
-			log.Printf("%d commits shared their set's newest receipt time and were indexed a microsecond after it, %d were received before it and left out, %d name no set and went to a placeholder set",
-				report.Tied, report.Behind, report.Unnamed)
+		if report.Tied > 0 || report.Late > 0 || report.Unnamed > 0 {
+			log.Printf("%d commits shared another's receipt time and were indexed a microsecond after it, %d were received before their set's newest, %d name no set and went to a placeholder set",
+				report.Tied, report.Late, report.Unnamed)
 		}
 
 		if damage != nil && (damage.Paths > 0 || damage.Lost > 0 || damage.Rescan > 0) {

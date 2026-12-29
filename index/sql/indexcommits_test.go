@@ -78,8 +78,12 @@ func TestReIndexIndexesTheGroupsOfOneSetInOrder(t *testing.T) {
 	y := f.index()
 	report, err := y.ReIndex(f.ctx)
 	require.NoError(t, err)
-	require.Equal(t, backup.ReIndexReport{Behind: 10}, report, "the commits naming the set by id go first, the others then fall behind them")
+	require.Equal(t, backup.ReIndexReport{Late: 10}, report, "the commits naming the set by id go first, the others then go in between them")
 	require.Equal(t, map[int64]string{5: "web"}, f.setNames(y))
+
+	commits, err := y.CommitInfo(f.ctx, "web", f.clock, 100)
+	require.NoError(t, err)
+	require.Len(t, commits, 20)
 }
 
 func TestIndexCommitsPutsCommitsThatNameNoSetUnderAPlaceholderSet(t *testing.T) {

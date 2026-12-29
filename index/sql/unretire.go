@@ -558,12 +558,7 @@ func (v *versions) file(ctx context.Context, p, dir string, node *proto.TreeNode
 		}
 	}
 
-	info := node.GetStat()
-
-	return v.c.File.Create().SetSetID(v.setID).SetPath(p).SetDir(dir).SetValidFrom(from).SetNillableValidUntil(until).
-		SetRef(node.GetRef().GetHash()).SetMtimeNs(info.GetMtimeNs()).SetMode(info.GetMode()).
-		SetUser(proto.PathComponent(info.GetUser())).SetGroup(proto.PathComponent(info.GetGroup())).SetSize(info.GetSize()).
-		SetType(uint32(info.GetType())).SetLinkTarget(info.GetLinkTarget()).Exec(ctx)
+	return newFileRow(v.c, v.setID, fileRow{path: p, dir: dir, node: node}, from).SetNillableValidUntil(until).Exec(ctx)
 }
 
 // end is the end of the revived commit's own range, the zero time when it

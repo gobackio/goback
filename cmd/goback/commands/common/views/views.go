@@ -341,7 +341,7 @@ type OrphanCommitView struct {
 // output shows it.
 type ReIndexView struct {
 	Tied    int `json:"tied"`
-	Behind  int `json:"behind"`
+	Late    int `json:"late"`
 	Unnamed int `json:"unnamed"`
 }
 
@@ -381,6 +381,7 @@ type IndexedSetView struct {
 	SetID       int64     `json:"set_id"`
 	Set         string    `json:"set"`
 	Created     bool      `json:"created"`
+	Reopened    bool      `json:"reopened"`
 	Placeholder bool      `json:"placeholder"`
 	Commits     int       `json:"commits"`
 	Chained     bool      `json:"chained"`
@@ -388,7 +389,7 @@ type IndexedSetView struct {
 	Newest      time.Time `json:"newest"`
 	Indexed     int       `json:"indexed"`
 	Tied        int       `json:"tied"`
-	Behind      int       `json:"behind"`
+	Late        int       `json:"late"`
 }
 
 // MaintenanceView is what goback maintain did; compacted, split and
