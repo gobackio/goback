@@ -115,6 +115,40 @@ func TestReadDirAfterPagesByteByByte(t *testing.T) {
 	require.Equal(t, proto.NodeType_NODE_DIRECTORY, all[1].Stat.Type)
 }
 
+func TestReadDirAfterPagesADirectoryAsItWas(t *testing.T) {
+	f := newFixture(t)
+
+	f.commit("world", f.tree(f.file("a", "a"), f.file("b", "b"), f.file("c", "c")), false)
+	then := f.clock
+
+	f.advance(time.Hour)
+	f.commit("world", f.tree(f.file("a", "a"), f.file("c", "c"), f.file("d", "d")), false)
+
+	pages := func(at time.Time) [][]string {
+		var (
+			all   [][]string
+			after string
+		)
+
+		for range 5 {
+			page, err := f.x.ReadDirAfter(f.ctx, "world", "", at, after, 2)
+			require.NoError(t, err)
+
+			if len(page) == 0 {
+				return all
+			}
+
+			all = append(all, names(page))
+			after = proto.JoinPath("", page[len(page)-1].Stat.Name)
+		}
+
+		return all
+	}
+
+	require.Equal(t, [][]string{{"a", "b"}, {"c"}}, pages(then))
+	require.Equal(t, [][]string{{"a", "c"}, {"d"}}, pages(f.clock))
+}
+
 func TestQuerySetsPagesByName(t *testing.T) {
 	l := newLocalIndex(t)
 

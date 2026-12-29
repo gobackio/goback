@@ -14,9 +14,6 @@ import (
 	"github.com/gobackio/goback/index/sql/ent/tree"
 	"github.com/gobackio/goback/index/sql/mapping"
 	"github.com/gobackio/goback/proto"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 )
 
 // CommitDetailsBefore pages through a set's live, complete commits by
@@ -163,77 +160,99 @@ func (x *Index) ReadDirAfter(ctx context.Context, backupSet string, dir string, 
 
 	at := notAfter.UTC()
 
-	files := x.client.File.Query().Where(
-		file.SetID(setID), file.Dir(dir), file.ValidFromLTE(at),
-		file.Or(file.ValidUntilIsNil(), file.ValidUntilGT(at)),
-		predicate.File(heldByCommit(liveCommitColumns)), predicate.File(pathAfter(after)),
-	).Order(byPath)
+	files := func(open bool) ([]listed, error) {
+		query := x.client.File.Query().Where(
+			file.SetID(setID), file.Dir(dir), file.ValidFromLTE(at), file.PathGT(after),
+			predicate.File(heldByCommit(liveCommitColumns)),
+		).Order(ent.Asc(file.FieldPath))
+		if open {
+			query.Where(file.ValidUntilIsNil())
+		} else {
+			query.Where(file.ValidUntilGT(at))
+		}
 
-	trees := x.client.Tree.Query().Where(
-		tree.SetID(setID), tree.Dir(dir), tree.ValidFromLTE(at),
-		tree.Or(tree.ValidUntilIsNil(), tree.ValidUntilGT(at)),
-		predicate.Tree(heldByCommit(liveCommitColumns)), predicate.Tree(pathAfter(after)),
-	).Order(byPath)
+		if limit > 0 {
+			query.Limit(limit)
+		}
 
-	if limit > 0 {
-		files.Limit(limit)
-		trees.Limit(limit)
+		rows, err := query.All(ctx)
+
+		return mapAll(rows, func(row *ent.File) listed { return listed{row.Path, m.TreeNode(row)} }), err
 	}
 
-	fileRows, err := files.All(ctx)
+	trees := func(open bool) ([]listed, error) {
+		query := x.client.Tree.Query().Where(
+			tree.SetID(setID), tree.Dir(dir), tree.ValidFromLTE(at), tree.PathGT(after),
+			predicate.Tree(heldByCommit(liveCommitColumns)),
+		).Order(ent.Asc(tree.FieldPath))
+		if open {
+			query.Where(tree.ValidUntilIsNil())
+		} else {
+			query.Where(tree.ValidUntilGT(at))
+		}
+
+		if limit > 0 {
+			query.Limit(limit)
+		}
+
+		rows, err := query.All(ctx)
+
+		return mapAll(rows, func(row *ent.Tree) listed { return listed{row.Path, directory(row)} }), err
+	}
+
+	openAndClosed := func(read func(open bool) ([]listed, error)) ([]listed, error) {
+		open, err := read(true)
+		if err != nil {
+			return nil, err
+		}
+
+		closed, err := read(false)
+
+		return mergeListed(limit, open, closed), err
+	}
+
+	fileEntries, err := openAndClosed(files)
 	if err != nil {
 		return nil, err
 	}
 
-	treeRows, err := trees.All(ctx)
+	treeEntries, err := openAndClosed(trees)
 	if err != nil {
 		return nil, err
 	}
 
-	var entries []*proto.TreeNode
-	for len(fileRows) > 0 || len(treeRows) > 0 {
-		if limit > 0 && len(entries) == limit {
+	entries := mergeListed(limit, fileEntries, treeEntries)
+
+	return mapAll(entries, func(e listed) *proto.TreeNode { return e.node }), nil
+}
+
+// listed is an entry of a directory page with the path it sorts by.
+type listed struct {
+	path string
+	node *proto.TreeNode
+}
+
+// mergeListed merges two lists sorted by path into one, at most limit long
+// unless limit is zero, taking b's entry first when paths tie.
+func mergeListed(limit int, a, b []listed) []listed {
+	merged := make([]listed, 0, len(a)+len(b))
+	for len(a) > 0 || len(b) > 0 {
+		if limit > 0 && len(merged) == limit {
 			break
 		}
 
-		if len(treeRows) == 0 || (len(fileRows) > 0 && fileRows[0].Path < treeRows[0].Path) {
-			entries = append(entries, m.TreeNode(fileRows[0]))
-			fileRows = fileRows[1:]
+		if len(b) == 0 || (len(a) > 0 && a[0].path < b[0].path) {
+			merged = append(merged, a[0])
+			a = a[1:]
 
 			continue
 		}
 
-		entries = append(entries, directory(treeRows[0]))
-		treeRows = treeRows[1:]
+		merged = append(merged, b[0])
+		b = b[1:]
 	}
 
-	return entries, nil
-}
-
-// pathAfter is the condition that a files or trees row's path sorts after
-// after, byte by byte.
-func pathAfter(after string) func(*entsql.Selector) {
-	return func(s *entsql.Selector) {
-		column := bytewise(s, s.C(file.FieldPath))
-		s.Where(entsql.P(func(b *entsql.Builder) {
-			b.WriteString(column).WriteOp(entsql.OpGT).Arg(after)
-		}))
-	}
-}
-
-// byPath orders files or trees rows by path, byte by byte.
-func byPath(s *entsql.Selector) {
-	s.OrderExpr(entsql.Expr(bytewise(s, s.C(file.FieldPath))))
-}
-
-// bytewise is a text column as compared byte by byte, which SQLite does
-// by default and Postgres only under the C collation.
-func bytewise(s *entsql.Selector, column string) string {
-	if s.Dialect() == dialect.Postgres {
-		return column + ` COLLATE "C"`
-	}
-
-	return column
+	return merged
 }
 
 // directory is a trees row as ReadDir lists it.

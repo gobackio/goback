@@ -181,7 +181,7 @@ func (File) Edges() []ent.Edge {
 func (File) Indexes() []ent.Index {
 	return []ent.Index{
 		index.Fields("set_id", "path", "valid_from").Unique(),
-		index.Fields("set_id", "dir").Annotations(entsql.IndexWhere("valid_until IS NULL")).StorageKey("files_open"),
+		index.Fields("set_id", "dir", "path").Annotations(entsql.IndexWhere("valid_until IS NULL")).StorageKey("files_open"),
 		index.Fields("set_id", "path").Annotations(entsql.IndexWhere("valid_until IS NULL")).StorageKey("files_open_paths"),
 		// a set's size is summed from this index alone
 		index.Fields("set_id", "type", "size").Annotations(entsql.IndexWhere("valid_until IS NULL")).StorageKey("files_open_sizes"),
@@ -231,7 +231,7 @@ func (Tree) Edges() []ent.Edge {
 func (Tree) Indexes() []ent.Index {
 	return []ent.Index{
 		index.Fields("set_id", "path", "valid_from").Unique(),
-		index.Fields("set_id", "dir").Annotations(entsql.IndexWhere("valid_until IS NULL")).StorageKey("trees_open"),
+		index.Fields("set_id", "dir", "path").Annotations(entsql.IndexWhere("valid_until IS NULL")).StorageKey("trees_open"),
 		index.Fields("set_id", "path").Annotations(entsql.IndexWhere("valid_until IS NULL")).StorageKey("trees_open_paths"),
 		index.Fields("set_id", "dir", "valid_until", "valid_from").StorageKey("trees_dir_validity"),
 		index.Fields("set_id", "valid_until", "valid_from").StorageKey("trees_by_valid_until"),

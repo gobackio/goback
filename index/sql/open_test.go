@@ -142,6 +142,25 @@ func TestPostgres(t *testing.T) {
 		require.ErrorIs(t, migrations.Diff(ctx, scratch, migrations.Postgres, dir, "drift"), migrate.ErrNoPlan)
 	})
 
+	t.Run("PathsCompareByteByByte", func(t *testing.T) {
+		x := openIndex(t, newMemStore())
+
+		rows, err := x.db.QueryContext(ctx, `SELECT table_name, collation_name FROM information_schema.columns
+			WHERE table_schema = current_schema() AND column_name = 'path' AND table_name IN ('files', 'trees')`)
+		require.NoError(t, err)
+		defer rows.Close()
+
+		collations := map[string]string{}
+		for rows.Next() {
+			var table string
+			var collation sql.NullString
+			require.NoError(t, rows.Scan(&table, &collation))
+			collations[table] = collation.String
+		}
+		require.NoError(t, rows.Err())
+		require.Equal(t, map[string]string{"files": "C", "trees": "C"}, collations)
+	})
+
 	t.Run("ConcurrentSetCreation", func(t *testing.T) {
 		x := openIndex(t, newMemStore())
 
@@ -223,9 +242,9 @@ func TestPostgres(t *testing.T) {
 		"UnretireLeavesBrokenCommits":      TestUnretireLeavesACommitMissingAnObjectTombstoned,
 		"UnretireRefusesALiveCommit":       TestUnretireRefusesALiveCommit,
 		"UnretireCompletesACrashedRevival": TestUnretireCompletesARevivalThatCrashedBeforeItsRows,
-		"ForgetCollectedDropsGoneCommits": TestForgetCollectedDropsOnlyTheCommitsTheStoreNoLongerHolds,
+		"ForgetCollectedDropsGoneCommits":  TestForgetCollectedDropsOnlyTheCommitsTheStoreNoLongerHolds,
 		"ForgetCollectedKeepsPendingPrune": TestForgetCollectedKeepsCommitsAPendingPruneCovers,
-		"ForgetCollectedKeepsTheNewest": TestForgetCollectedKeepsTheSetsNewestCommit,
+		"ForgetCollectedKeepsTheNewest":    TestForgetCollectedKeepsTheSetsNewestCommit,
 		"RestoreLeasesHoldRetirement":      TestRestoreLeasesHoldRetirement,
 		"PinsKeepCommitsAlive":             TestPinsKeepCommitsAlive,
 		"PartialCheckpointRetires":         TestPartialCheckpointRetiresWhenSuperseded,
@@ -272,6 +291,7 @@ func TestPostgres(t *testing.T) {
 		"CommitDetailsBefore":              TestCommitDetailsBeforeKeepsInstantsWhole,
 		"VersionsBefore":                   TestVersionsBeforePagesNewestFirst,
 		"ReadDirAfter":                     TestReadDirAfterPagesByteByByte,
+		"ReadDirAfterAsItWas":              TestReadDirAfterPagesADirectoryAsItWas,
 		"CountCommitsPerPeriod":            TestCountCommitsPerPeriodInAZone,
 		"CountCommitsLiveOrDeleted":        TestCountCommitsLiveOrDeleted,
 		"QuerySetsByName":                  TestQuerySetsPagesByName,

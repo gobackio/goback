@@ -42,6 +42,17 @@ func TestADirectoryAtAnyTimeIsListedThroughAnIndex(t *testing.T) {
 	}
 }
 
+func TestADirectorysOpenEntriesArePagedInPathOrderFromAnIndex(t *testing.T) {
+	x := openMemory(t, newMemStore())
+
+	for table, index := range map[string]string{"files": "files_open", "trees": "trees_open"} {
+		query := "SELECT * FROM " + table + " WHERE set_id = ? AND dir = ? AND valid_until IS NULL AND path > ? ORDER BY path LIMIT ?"
+		steps := plan(t, x, query, 1, "d", "d/a", 100)
+		require.Contains(t, steps, "USING INDEX "+index+" (set_id=? AND dir=? AND path>?)", table)
+		require.NotContains(t, steps, "TEMP B-TREE", table)
+	}
+}
+
 func TestTheVersionsOfFileObjectsAreFoundThroughAnIndex(t *testing.T) {
 	x := openMemory(t, newMemStore())
 

@@ -214,7 +214,7 @@ var (
 			{
 				Name:    "files_open",
 				Unique:  false,
-				Columns: []*schema.Column{FilesColumns[14], FilesColumns[2]},
+				Columns: []*schema.Column{FilesColumns[14], FilesColumns[2], FilesColumns[1]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "valid_until IS NULL",
 				},
@@ -570,7 +570,7 @@ var (
 			{
 				Name:    "trees_open",
 				Unique:  false,
-				Columns: []*schema.Column{TreesColumns[6], TreesColumns[2]},
+				Columns: []*schema.Column{TreesColumns[6], TreesColumns[2], TreesColumns[1]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "valid_until IS NULL",
 				},
