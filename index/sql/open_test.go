@@ -271,6 +271,7 @@ func TestPostgres(t *testing.T) {
 		"ReturningSetReopens":              TestIndexCommitsReopensADeletedSetWithTheCommitsTheStoreTookBack,
 		"RetiredCommitTakenBack":           TestIndexCommitsTakesBackARetiredCommitOfALiveSet,
 		"ReturningSetNameTaken":            TestADeletedSetDoesNotReopenUnderANameAnotherSetTook,
+		"NewestLiveCommit":                 TestASetsNewestCommitIsItsNewestLiveOne,
 		"PresenceFollowsTheHead":           TestPresenceFollowsTheHead,
 		"LogicalSizeFollowsCommits":        TestLogicalSizeFollowsCommits,
 		"LogicalSizeBeforeMaintenance":     TestLogicalSizeIsKnownBeforeMaintenanceRuns,

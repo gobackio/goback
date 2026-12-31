@@ -1,10 +1,14 @@
 package sql
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/gobackio/goback/backup/schedule"
+	"github.com/gobackio/goback/index/sql/ent"
+	"github.com/gobackio/goback/index/sql/ent/commitrow"
+	"github.com/gobackio/goback/proto"
 
 	"github.com/stretchr/testify/require"
 )
@@ -119,4 +123,45 @@ func TestASetIsLateByItsReportedScheduleAndNewestCommit(t *testing.T) {
 	set, err := f.x.GetSet(f.ctx, "world")
 	require.NoError(t, err)
 	require.False(t, set.Late(f.clock.Add(37*time.Hour)), "a closed set is never late")
+}
+
+func TestASetsNewestCommitIsItsNewestLiveOne(t *testing.T) {
+	f := newFixture(t)
+	received := map[string][]time.Time{}
+	refs := map[string][]*proto.Ref{}
+	for _, set := range []string{"live", "retired", "tombstoned", "deleted", "gone"} {
+		for i := range 3 {
+			refs[set] = append(refs[set], f.commit(set, f.tree(f.file("a.txt", fmt.Sprint(set, i))), false))
+			received[set] = append(received[set], f.commitRow(refs[set][i]).ReceivedAt.UTC())
+			f.advance(time.Minute)
+		}
+	}
+
+	update := func(set string, from int) *ent.CommitRowUpdate {
+		hashes := make([][]byte, 0, 3)
+		for _, ref := range refs[set][from:] {
+			hashes = append(hashes, ref.Hash)
+		}
+
+		return f.x.client.CommitRow.Update().Where(commitrow.RefIn(hashes...))
+	}
+	require.NoError(t, update("retired", 1).SetRetireAt(f.clock).Exec(f.ctx))
+	require.NoError(t, update("tombstoned", 2).SetTombstonedAt(f.clock).Exec(f.ctx))
+	require.NoError(t, update("deleted", 1).SetDeletedAt(f.clock).Exec(f.ctx))
+	require.NoError(t, update("gone", 0).SetRetireAt(f.clock).Exec(f.ctx))
+
+	sets, err := f.x.ListSets(f.ctx)
+	require.NoError(t, err)
+
+	newest := map[string]time.Time{}
+	for _, s := range sets {
+		newest[s.Name] = s.NewestAt
+	}
+	require.Equal(t, map[string]time.Time{
+		"live":       received["live"][2],
+		"retired":    received["retired"][0],
+		"tombstoned": received["tombstoned"][1],
+		"deleted":    received["deleted"][0],
+		"gone":       {},
+	}, newest)
 }

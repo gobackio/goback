@@ -5,6 +5,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gobackio/goback/index/sql/ent/commitrow"
+
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
 	"github.com/stretchr/testify/require"
 )
 
@@ -89,4 +93,17 @@ func TestTheRowsOfAGapAreFoundThroughAnIndex(t *testing.T) {
 		query := "SELECT * FROM " + table + " WHERE set_id = ? AND valid_from > ? AND valid_until > ? AND valid_until <= ?"
 		require.Contains(t, plan(t, x, query, 1, after, after, before), "USING INDEX "+index, table)
 	}
+}
+
+func TestASetsNewestLiveCommitIsReadFromTheEndOfAnIndex(t *testing.T) {
+	x := openMemory(t, newMemStore())
+
+	s := entsql.Dialect(dialect.SQLite).Select(commitrow.FieldSetID, commitrow.FieldReceivedAt).From(entsql.Table(commitrow.Table))
+	newestLiveCommitOf([]int64{1, 2})(s)
+	query, args := s.Query()
+
+	steps := plan(t, x, query, args...)
+	require.Contains(t, steps, "USING INDEX commits_untombstoned (set_id=?)")
+	require.NotContains(t, steps, "TEMP B-TREE")
+	require.NotContains(t, steps, "SCAN")
 }

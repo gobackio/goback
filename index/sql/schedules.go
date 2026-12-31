@@ -9,6 +9,7 @@ import (
 	"github.com/gobackio/goback/index/sql/ent"
 	"github.com/gobackio/goback/index/sql/ent/commitrow"
 	entschedule "github.com/gobackio/goback/index/sql/ent/schedule"
+	"github.com/gobackio/goback/index/sql/ent/set"
 
 	entsql "entgo.io/ent/dialect/sql"
 )
@@ -108,7 +109,7 @@ func (x *Index) scheduled(ctx context.Context, sets []index.SetInfo) error {
 
 	err = inBatches(ids, func(batch []int64) error {
 		rows, err := x.client.CommitRow.Query().
-			Where(commitrow.SetIDIn(batch...), liveCommit(), noNewerLiveCommit).
+			Where(newestLiveCommitOf(batch)).
 			Select(commitrow.FieldSetID, commitrow.FieldReceivedAt).All(ctx)
 		for _, row := range rows {
 			newest[row.SetID] = row.ReceivedAt.UTC()
@@ -128,11 +129,21 @@ func (x *Index) scheduled(ctx context.Context, sets []index.SetInfo) error {
 	return nil
 }
 
-func noNewerLiveCommit(s *entsql.Selector) {
-	c := entsql.Table(commitrow.Table).As("newer")
-	s.Where(entsql.NotExists(entsql.Select().From(c).Where(entsql.And(
-		entsql.ColumnsEQ(c.C(commitrow.FieldSetID), s.C(commitrow.FieldSetID)),
-		entsql.ColumnsGT(c.C(commitrow.FieldReceivedAt), s.C(commitrow.FieldReceivedAt)),
-		liveCommitColumns(c),
-	))))
+func newestLiveCommitOf(setIDs []int64) func(*entsql.Selector) {
+	return func(s *entsql.Selector) {
+		sets := entsql.Table(set.Table).As("of")
+		c := entsql.Table(commitrow.Table).As("newest")
+		newest := entsql.Select(c.C(commitrow.FieldID)).From(c).
+			Where(entsql.And(entsql.ColumnsEQ(c.C(commitrow.FieldSetID), sets.C(set.FieldID)), liveCommitColumns(c))).
+			OrderBy(entsql.Desc(c.C(commitrow.FieldReceivedAt))).Limit(1)
+
+		ids := make([]any, len(setIDs))
+		for i, id := range setIDs {
+			ids[i] = id
+		}
+
+		of := entsql.Select().From(sets).Where(entsql.In(sets.C(set.FieldID), ids...))
+		of.SelectExpr(entsql.ExprFunc(func(b *entsql.Builder) { b.S("(").Join(newest).S(")") }))
+		s.Where(entsql.In(s.C(commitrow.FieldID), of))
+	}
 }
